@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aqara Koti Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-orb bg-orb-1"></div>
+  <div class="bg-orb bg-orb-2"></div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar glass">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title-row">
+            <h1>Aqara Koti Dashboard</h1>
+            <span id="hub-badge" class="pill pill-success">
+              <span class="pulse-dot"></span>
+              <span id="hub-badge-text">Aqara Hub M2 • Yhdistetty</span>
+            </span>
+          </div>
+          <p class="subtitle">
+            Paikallinen tietokonenäkymä • Päivitetty <span id="last-updated">--:--:--</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="mode-switch" role="group" aria-label="Tietolähde">
+          <button id="btn-mode-demo" class="mode-btn active" data-mode="demo">Demotila</button>
+          <button id="btn-mode-live" class="mode-btn" data-mode="live">Aqara Cloud Live</button>
+        </div>
+
+        <button id="btn-sync" class="btn btn-secondary" title="Päivitä / simuloi uusi mittaus">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span id="btn-sync-label">Simuloi mittaus</span>
+        </button>
+
+        <button id="btn-open-devices" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+          <span>Hallitse laitteita</span>
+        </button>
+
+        <button id="btn-open-alerts" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <span>Hälytysrajat</span>
+        </button>
+
+        <button id="btn-open-aqara" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>Aqara API -asetukset</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Active Alerts Banner -->
+    <section id="alerts-banner" class="alerts-banner glass hidden" aria-live="polite">
+      <div class="alerts-banner-header">
+        <div class="alerts-banner-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span id="alerts-banner-heading">Aktiiviset huomautukset</span>
+        </div>
+        <button id="btn-edit-alerts-inline" class="btn-link">Muokkaa hälytysrajoja</button>
+      </div>
+      <div id="alerts-list" class="alerts-list"></div>
+    </section>
+
+    <!-- Live Sync Error Banner (shown only if Live mode has connection/credential issue) -->
+    <section id="sync-error-banner" class="error-banner glass hidden">
+      <span id="sync-error-text"></span>
+      <button id="btn-fix-live-config" class="btn btn-secondary btn-sm">Avaa Aqara API -asetukset</button>
+    </section>
+
+    <!-- Summary KPI Cards -->
+    <section class="kpi-grid">
+      <article class="kpi-card glass">
+        <div class="kpi-label">Sisälämpötila (ka.)</div>
+        <div class="kpi-value-row">
+          <span id="kpi-temp" class="kpi-value">--.-</span>
+          <span class="kpi-unit">°C</span>
+        </div>
+        <div id="kpi-temp-sub" class="kpi-sub">Ladataan huoneita...</div>
+      </article>
+
+      <article class="kpi-card glass">
+        <div class="kpi-label">Sisäilmankosteus (ka.)</div>
+        <div class="kpi-value-row">
+          <span id="kpi-humidity" class="kpi-value">--.-</span>
+          <span class="kpi-unit">%</span>
+        </div>
+        <div id="kpi-humidity-sub" class="kpi-sub">Tavoite 30–60 %</div>
+      </article>
+
+      <article class="kpi-card glass">
+        <div class="kpi-label">Pistorasioiden teho nyt</div>
+        <div class="kpi-value-row">
+          <span id="kpi-power" class="kpi-value">0.0</span>
+          <span class="kpi-unit">W</span>
+        </div>
+        <div id="kpi-power-sub" class="kpi-sub">0 / 0 päällä</div>
+      </article>
+
+      <article class="kpi-card glass">
+        <div class="kpi-label">Laitteet &amp; Hälytykset</div>
+        <div class="kpi-value-row">
+          <span id="kpi-online" class="kpi-value">0/0</span>
+          <span class="kpi-unit">verkossa</span>
+        </div>
+        <div id="kpi-alerts-sub" class="kpi-sub">Tarkistetaan rajoja...</div>
+      </article>
+    </section>
+
+    <!-- Main Content: Sensors + Smart Plugs -->
+    <main class="main-layout">
+      <!-- Sensors Grid -->
+      <section class="panel glass">
+        <div class="panel-header">
+          <div>
+            <h2>Lämpötila- ja kosteusanturit</h2>
+            <p class="panel-sub">Klikkaa huonekorttia nähdäksesi sen historiakäyrän alla</p>
+          </div>
+          <div class="panel-header-actions">
+            <button id="btn-add-device" class="btn btn-secondary btn-sm">+ Lisää tai muokkaa laitteita</button>
+            <span id="sensor-count-badge" class="pill pill-neutral">0 anturia</span>
+          </div>
+        </div>
+        <div id="sensors-grid" class="sensors-grid"></div>
+      </section>
+
+      <!-- Smart Plugs Control Panel -->
+      <aside class="panel glass">
+        <div class="panel-header">
+          <div>
+            <h2>Etäohjattavat pistorasiat</h2>
+            <p class="panel-sub">Kytke päälle/pois ja seuraa sähkönkulutusta</p>
+          </div>
+          <span id="plug-count-badge" class="pill pill-neutral">0 pistorasiaa</span>
+        </div>
+        <div id="plugs-list" class="plugs-list"></div>
+      </aside>
+    </main>
+
+    <!-- History Chart Section -->
+    <section class="panel glass history-panel">
+      <div class="history-header">
+        <div>
+          <h2>Lämpötilan ja kosteuden historiakäyrät</h2>
+          <p class="panel-sub">
+            Valittu anturi: <strong id="chart-selected-room">--</strong>
+          </p>
+        </div>
+
+        <div class="history-controls">
+          <div id="chart-sensor-pills" class="chip-group"></div>
+
+          <div class="chip-group" role="group" aria-label="Aikaväli">
+            <button class="chip active" data-range="24h">24 tuntia</button>
+            <button class="chip" data-range="7d">7 päivää</button>
+          </div>
+
+          <div class="chip-group" role="group" aria-label="Näytettävät mittarit">
+            <button id="toggle-metric-temp" class="chip active">
+              <span class="legend-dot legend-temp"></span>Lämpötila (°C)
+            </button>
+            <button id="toggle-metric-hum" class="chip active">
+              <span class="legend-dot legend-hum"></span>Kosteus (%)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="chart-stats-bar" class="chart-stats-bar"></div>
+
+      <div class="chart-canvas-wrap">
+        <canvas id="history-canvas"></canvas>
+        <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Alerts Settings Modal -->
+  <div id="modal-alerts" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-alerts-title">
+    <div class="modal glass">
+      <div class="modal-header">
+        <h3 id="modal-alerts-title">Hälytysrajat ja paristovahti</h3>
+        <button class="modal-close" data-close="modal-alerts" aria-label="Sulje">&times;</button>
+      </div>
+      <form id="form-alerts" class="modal-body">
+        <p class="modal-desc">
+          Aseta sisäantureiden mukavuusrajat ja pariston varoitustaso. Jos raja ylittyy tai alittuu, hälytys näkyy dashboardin yläreunassa.
+        </p>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Lämpötila min (°C)</span>
+            <input type="number" step="0.5" name="minTemp" id="input-minTemp" required />
+          </label>
+          <label class="field">
+            <span>Lämpötila max (°C)</span>
+            <input type="number" step="0.5" name="maxTemp" id="input-maxTemp" required />
+          </label>
+          <label class="field">
+            <span>Ilmankosteus min (%)</span>
+            <input type="number" step="1" name="minHumidity" id="input-minHumidity" required />
+          </label>
+          <label class="field">
+            <span>Ilmankosteus max (%)</span>
+            <input type="number" step="1" name="maxHumidity" id="input-maxHumidity" required />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Pariston varoitusraja (%)</span>
+          <input type="number" min="5" max="80" step="1" name="minBattery" id="input-minBattery" required />
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="modal-alerts">Peruuta</button>
+          <button type="submit" class="btn btn-primary">Tallenna hälytysrajat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Aqara Cloud API Settings Modal -->
+  <div id="modal-aqara" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-aqara-title">
+    <div class="modal modal-lg glass">
+      <div class="modal-header">
+        <h3 id="modal-aqara-title">Aqara Cloud API v3.0 — Yhdistä oma kotisi</h3>
+        <button class="modal-close" data-close="modal-aqara" aria-label="Sulje">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-box">
+          <strong>Näin yhdistät oman Aqara Hubisi:</strong>
+          <ol>
+            <li>Luo ilmainen kehittäjätili osoitteessa <code>developer.aqara.com</code> ja luo uusi projekti.</li>
+            <li>Kopioi projektistasi <strong>App ID</strong>, <strong>Key ID</strong> ja <strong>App Key</strong> alla oleviin kenttiin.</li>
+            <li>Syötä Aqara Home -sovelluksessa käyttämäsi sähköpostiosoite ja paina <em>Tilaa vahvistuskoodi</em>.</li>
+            <li>Syötä sähköpostiisi tullut koodi ja paina <em>Yhdistä ja hae laitteet</em>.</li>
+          </ol>
+        </div>
+
+        <form id="form-aqara" class="form-stack">
+          <div class="form-grid">
+            <label class="field">
+              <span>Alue (Aqara Server)</span>
+              <select id="aqara-region" name="region">
+                <option value="eu">Eurooppa (open-ger.aqara.com)</option>
+                <option value="us">USA (open-usa.aqara.com)</option>
+                <option value="cn">Kiina (open-cn.aqara.com)</option>
+                <option value="sg">Kaakkois-Aasia (open-sg.aqara.com)</option>
+                <option value="kr">Korea (open-kr.aqara.com)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Aqara-tilin sähköposti</span>
+              <input type="email" id="aqara-account" name="account" placeholder="esim. oma@sahkoposti.fi" />
+            </label>
+          </div>
+
+          <div class="form-grid-3">
+            <label class="field">
+              <span>App ID</span>
+              <input type="text" id="aqara-appId" name="appId" placeholder="App ID" />
+            </label>
+            <label class="field">
+              <span>Key ID</span>
+              <input type="text" id="aqara-keyId" name="keyId" placeholder="Key ID" />
+            </label>
+            <label class="field">
+              <span>App Key</span>
+              <input type="password" id="aqara-appKey" name="appKey" placeholder="Jätä tyhjäksi säilyttääksesi" />
+            </label>
+          </div>
+
+          <div class="auth-row">
+            <button type="button" id="btn-send-auth-code" class="btn btn-secondary">
+              1. Tilaa vahvistuskoodi sähköpostiin
+            </button>
+            <div class="auth-code-group">
+              <input type="text" id="aqara-authCode" placeholder="6-numeroinen vahvistuskoodi" />
+              <button type="button" id="btn-exchange-token" class="btn btn-primary">
+                2. Yhdistä ja hae laitteet
+              </button>
+            </div>
+          </div>
+
+          <details class="manual-token-box">
+            <summary>Tai syötä valmis Access Token / Refresh Token käsin</summary>
+            <div class="form-grid" style="margin-top: 10px;">
+              <label class="field">
+                <span>Access Token</span>
+                <input type="password" id="aqara-accessToken" name="accessToken" placeholder="Valinnainen" />
+              </label>
+              <label class="field">
+                <span>Refresh Token</span>
+                <input type="password" id="aqara-refreshToken" name="refreshToken" placeholder="Valinnainen" />
+              </label>
+            </div>
+          </details>
+
+          <div id="aqara-feedback" class="feedback-msg hidden"></div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close="modal-aqara">Sulje</button>
+            <button type="submit" class="btn btn-secondary">Tallenna vain avaimet</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Device Management Modal -->
+  <div id="modal-devices" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-devices-title">
+    <div class="modal modal-lg glass">
+      <div class="modal-header">
+        <h3 id="modal-devices-title">Hallitse laitteita — Muokkaa nimiä ja paristojen tilaa</h3>
+        <button class="modal-close" data-close="modal-devices" aria-label="Sulje">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Voit nimetä anturit ja pistorasiat täsmälleen kotisi huoneiden mukaisiksi, lisätä puuttuvia antureita (myös ne, joista paristo on loppunut) tai poistaa ylimääräisiä.
+        </p>
+
+        <div class="device-manager-layout">
+          <div>
+            <div class="device-list-header">
+              <strong>Nykyiset laitteet</strong>
+              <button type="button" id="btn-new-device-reset" class="btn btn-secondary btn-sm">+ Uusi laite</button>
+            </div>
+            <div id="device-manager-list" class="device-manager-list"></div>
+          </div>
+
+          <form id="form-device" class="form-stack device-editor-form">
+            <input type="hidden" id="dev-id" name="id" />
+            <div class="device-form-title" id="dev-form-heading">Lisää uusi laite</div>
+
+            <label class="field">
+              <span>Laitetyyppi</span>
+              <select id="dev-category" name="category">
+                <option value="sensor">Lämpötila- ja kosteusanturi</option>
+                <option value="plug">Etäohjattava pistorasia</option>
+              </select>
+            </label>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>Huone / Sijainti</span>
+                <input type="text" id="dev-room" name="room" placeholder="esim. Olohuone, Varasto" required />
+              </label>
+              <label class="field">
+                <span>Anturin / Laitteen nimi</span>
+                <input type="text" id="dev-name" name="name" placeholder="esim. Olohuoneen anturi" required />
+              </label>
+            </div>
+
+            <div id="dev-sensor-fields" class="form-stack">
+              <label class="checkbox-field">
+                <input type="checkbox" id="dev-batteryDead" name="batteryDead" />
+                <span>Paristo loppunut / Anturi offline (näytä tyhjänä paristona 0 %)</span>
+              </label>
+
+              <label class="checkbox-field">
+                <input type="checkbox" id="dev-isOutdoor" name="isOutdoor" />
+                <span>Ulkoanturi (ei sisälämpötilan hälytysrajoja)</span>
+              </label>
+
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Pariston varaus (%)</span>
+                  <input type="number" id="dev-battery" name="battery" min="0" max="100" step="1" value="100" />
+                </label>
+                <label class="field">
+                  <span>Lämpötila (°C, valinn.)</span>
+                  <input type="number" id="dev-temperature" name="temperature" step="0.1" placeholder="esim. 21.5" />
+                </label>
+                <label class="field">
+                  <span>Kosteus (%, valinn.)</span>
+                  <input type="number" id="dev-humidity" name="humidity" step="0.1" placeholder="esim. 45.0" />
+                </label>
+              </div>
+            </div>
+
+            <div class="modal-footer">
+              <button type="button" id="btn-reset-device-form" class="btn btn-secondary">Tyhjennä / Uusi laite</button>
+              <button type="submit" class="btn btn-primary">Tallenna laite</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="modal-footer" style="margin-top: 14px; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 12px;">
+          <button type="button" class="btn btn-secondary" data-close="modal-devices">Sulje</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

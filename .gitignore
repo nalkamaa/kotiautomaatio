@@ -1,0 +1,12 @@
+# Paikallinen tietokanta ja Aqara API -tunnukset (älä tallenna Gitiin)
+dashboard.db
+dashboard.db-wal
+dashboard.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Lokit ja ympäristömuuttujat
+*.log
+.env
+node_modules/

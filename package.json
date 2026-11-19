@@ -1,0 +1,10 @@
+{
+  "name": "aqara-koti-dashboard",
+  "version": "1.0.0",
+  "description": "Paikallinen PC-dashboard Aqara Hub -kotiautomaatiolle (lämpötila-anturit ja etäohjattavat pistorasiat)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test_aqara_dashboard.js"
+  }
+}
