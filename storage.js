@@ -33,6 +33,18 @@ function clamp(val, min, max) {
   return Math.min(max, Math.max(min, val));
 }
 
+function formatLocalDateKey(ts) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatLocalMonthKey(year, monthNumber) {
+  return `${year}-${String(monthNumber).padStart(2, '0')}`;
+}
+
 class DashboardStorage {
   constructor(dbPath = path.join(__dirname, 'dashboard.db')) {
     this.db = new DatabaseSync(dbPath);
@@ -435,18 +447,45 @@ class DashboardStorage {
         }
       });
 
-      // Seed demo plug history (7d + 24h)
+      // Seed demo plug history (prior months summary + 7d hourly + 24h 15-min)
+      const updateDeviceData = this.db.prepare('UPDATE devices SET data_json = ? WHERE id = ?');
+      const nowDate = new Date(now);
       plugs.forEach((plug, idx) => {
         const start7d = now - 7 * dayMs;
         const start24h = now - dayMs;
         const load = Number(plug.data.defaultLoadW || 45);
-        let energy = Math.max(0.2, Number(plug.data.energyKwh || 1.5) - 0.85);
+        const dailyOnHours = idx === 0 ? 16 : 9;
+        let energy = idx === 0 ? 112.4 : 185.6;
+
+        // Seed 5 prior calendar months + earlier part of current month before start7d
+        for (let mOffset = 5; mOffset >= 0; mOffset--) {
+          const mStart = new Date(nowDate.getFullYear(), nowDate.getMonth() - mOffset, 1).getTime();
+          const mEnd = new Date(nowDate.getFullYear(), nowDate.getMonth() - mOffset + 1, 1).getTime();
+          const cutoffEnd = Math.min(mEnd, start7d - hourMs);
+          if (mStart >= cutoffEnd) continue;
+
+          // Seasonal factor so monthly bars vary naturally
+          const monthIdx = new Date(mStart).getMonth();
+          const seasonalFactor = 1 + Math.cos((monthIdx / 12) * 2 * Math.PI) * 0.22 + (idx === 1 ? 0.08 : 0);
+          const stepsInRange = Math.max(2, Math.min(14, Math.floor((cutoffEnd - mStart) / (2 * dayMs))));
+          const stepMs = (cutoffEnd - mStart) / stepsInRange;
+          const kwhPerDay = (load / 1000) * dailyOnHours * seasonalFactor;
+
+          for (let s = 0; s < stepsInRange; s++) {
+            const ts = Math.round(mStart + s * stepMs + 12 * hourMs);
+            if (ts >= cutoffEnd) break;
+            const daysInStep = stepMs / dayMs;
+            energy = round2(energy + kwhPerDay * daysInStep);
+            const w = round1(load * (0.85 + ((s % 3) * 0.1)));
+            insertHistory.run(plug.id, ts, null, null, null, w, energy, 1);
+          }
+        }
 
         for (let ts = start7d; ts < start24h; ts += hourMs) {
           const hour = new Date(ts).getHours();
           const on = idx === 0 ? hour >= 7 && hour <= 23 : hour >= 9 && hour <= 17;
           const w = on ? round1(load + Math.sin(ts / (3 * hourMs)) * (load * 0.14)) : 0;
-          energy = round2(energy + (w / 1000));
+          energy = round2(energy + w / 1000);
           insertHistory.run(plug.id, ts, null, null, null, w, energy, on ? 1 : 0);
         }
 
@@ -463,9 +502,12 @@ class DashboardStorage {
             : on
             ? round1(load + Math.sin(ts / (2 * hourMs)) * (load * 0.12))
             : 0;
-          energy = isFinal ? Number(plug.data.energyKwh || energy) : round2(energy + (w / 1000) * 0.25);
+          energy = round2(energy + (w / 1000) * 0.25);
           insertHistory.run(plug.id, ts, null, null, null, w, energy, on ? 1 : 0);
         }
+
+        plug.data.energyKwh = round2(energy);
+        updateDeviceData.run(JSON.stringify(plug.data), plug.id);
       });
 
       this.db.exec('COMMIT;');
@@ -839,6 +881,243 @@ class DashboardStorage {
         switchCount
       },
       points
+    };
+  }
+
+  getSensorStats(deviceId, period = 'week') {
+    const PERIOD_DAYS = { week: 7, month: 30, year: 365 };
+    const normalizedKey = typeof period === 'string' ? period.trim().toLowerCase() : 'week';
+    const normalizedPeriod = Object.prototype.hasOwnProperty.call(PERIOD_DAYS, normalizedKey)
+      ? normalizedKey
+      : 'week';
+    const periodDays = PERIOD_DAYS[normalizedPeriod];
+    const cutoff = Date.now() - periodDays * 86400000;
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT timestamp, temperature
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp >= ? AND temperature IS NOT NULL
+        ORDER BY timestamp ASC
+      `
+      )
+      .all(deviceId, cutoff);
+
+    const daysMap = new Map();
+    let sampleCount = 0;
+    let earliestTimestamp = null;
+    let latestTimestamp = null;
+    let coldestReading = null;
+    let warmestReading = null;
+
+    for (const row of rows) {
+      const temp = Number(row.temperature);
+      const ts = Number(row.timestamp);
+      if (!Number.isFinite(temp) || !Number.isFinite(ts)) continue;
+
+      sampleCount += 1;
+      if (earliestTimestamp === null) earliestTimestamp = ts;
+      latestTimestamp = ts;
+
+      if (coldestReading === null || temp < coldestReading.rawTemp) {
+        coldestReading = { rawTemp: temp, temperature: round1(temp), timestamp: ts };
+      }
+      if (warmestReading === null || temp > warmestReading.rawTemp) {
+        warmestReading = { rawTemp: temp, temperature: round1(temp), timestamp: ts };
+      }
+
+      const dateKey = formatLocalDateKey(ts);
+      let bucket = daysMap.get(dateKey);
+      if (!bucket) {
+        bucket = {
+          date: dateKey,
+          sumTemp: 0,
+          minTemp: temp,
+          maxTemp: temp,
+          sampleCount: 0
+        };
+        daysMap.set(dateKey, bucket);
+      }
+      bucket.sumTemp += temp;
+      if (temp < bucket.minTemp) bucket.minTemp = temp;
+      if (temp > bucket.maxTemp) bucket.maxTemp = temp;
+      bucket.sampleCount += 1;
+    }
+
+    let coldestDay = null;
+    let warmestDay = null;
+    let coldestAvgRaw = Infinity;
+    let warmestAvgRaw = -Infinity;
+
+    for (const bucket of daysMap.values()) {
+      const avgRaw = bucket.sumTemp / bucket.sampleCount;
+      const daySummary = {
+        date: bucket.date,
+        avgTemp: round1(avgRaw),
+        minTemp: round1(bucket.minTemp),
+        maxTemp: round1(bucket.maxTemp),
+        sampleCount: bucket.sampleCount
+      };
+      if (avgRaw < coldestAvgRaw) {
+        coldestAvgRaw = avgRaw;
+        coldestDay = daySummary;
+      }
+      if (avgRaw > warmestAvgRaw) {
+        warmestAvgRaw = avgRaw;
+        warmestDay = daySummary;
+      }
+    }
+
+    return {
+      deviceId,
+      period: normalizedPeriod,
+      periodDays,
+      sampleCount,
+      dayCount: daysMap.size,
+      earliestTimestamp,
+      latestTimestamp,
+      coldestDay,
+      warmestDay,
+      coldestReading: coldestReading
+        ? { temperature: coldestReading.temperature, timestamp: coldestReading.timestamp }
+        : null,
+      warmestReading: warmestReading
+        ? { temperature: warmestReading.temperature, timestamp: warmestReading.timestamp }
+        : null
+    };
+  }
+
+  getPlugMonthlyEnergy(deviceId, monthsCount = 12) {
+    const parsedMonths = Number.parseInt(monthsCount, 10);
+    const count = Number.isFinite(parsedMonths) ? clamp(parsedMonths, 1, 24) : 12;
+
+    const nowDate = new Date();
+    const buckets = [];
+    const bucketByKey = new Map();
+
+    for (let i = count - 1; i >= 0; i--) {
+      const startDate = new Date(nowDate.getFullYear(), nowDate.getMonth() - i, 1);
+      const year = startDate.getFullYear();
+      const monthNumber = startDate.getMonth() + 1;
+      const monthKey = formatLocalMonthKey(year, monthNumber);
+      const startTs = startDate.getTime();
+      const endTs = new Date(year, startDate.getMonth() + 1, 1).getTime();
+
+      const bucket = {
+        month: monthKey,
+        year,
+        monthNumber,
+        startTs,
+        endTs,
+        rows: []
+      };
+      buckets.push(bucket);
+      bucketByKey.set(monthKey, bucket);
+    }
+
+    const firstMonthStart = buckets[0].startTs;
+    const lastMonthEnd = buckets[buckets.length - 1].endTs;
+
+    const prevEnergyRow = this.db
+      .prepare(
+        `
+        SELECT energy_kwh
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp < ? AND energy_kwh IS NOT NULL
+        ORDER BY timestamp DESC
+        LIMIT 1
+      `
+      )
+      .get(deviceId, firstMonthStart);
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT timestamp, power_w, energy_kwh
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp >= ? AND timestamp < ?
+        ORDER BY timestamp ASC
+      `
+      )
+      .all(deviceId, firstMonthStart, lastMonthEnd);
+
+    for (const row of rows) {
+      const d = new Date(Number(row.timestamp));
+      const key = formatLocalMonthKey(d.getFullYear(), d.getMonth() + 1);
+      const bucket = bucketByKey.get(key);
+      if (bucket) {
+        bucket.rows.push(row);
+      }
+    }
+
+    const MAX_STEP_MS = 60 * 60 * 1000;
+    let lastEnergyKwh =
+      prevEnergyRow && prevEnergyRow.energy_kwh !== null && prevEnergyRow.energy_kwh !== undefined
+        ? Number(prevEnergyRow.energy_kwh)
+        : null;
+    if (lastEnergyKwh !== null && !Number.isFinite(lastEnergyKwh)) {
+      lastEnergyKwh = null;
+    }
+
+    const months = buckets.map((bucket) => {
+      const sampleCount = bucket.rows.length;
+      const activeDaySet = new Set();
+      let energyDeltaKwh = 0;
+      let integratedKwh = 0;
+      let prevPowerRow = null;
+
+      for (const row of bucket.rows) {
+        const ts = Number(row.timestamp);
+        if (!Number.isFinite(ts)) continue;
+        activeDaySet.add(formatLocalDateKey(ts));
+
+        if (row.energy_kwh !== null && row.energy_kwh !== undefined) {
+          const currEnergy = Number(row.energy_kwh);
+          if (Number.isFinite(currEnergy)) {
+            if (lastEnergyKwh !== null && currEnergy >= lastEnergyKwh) {
+              const delta = currEnergy - lastEnergyKwh;
+              if (delta > 0) {
+                energyDeltaKwh += delta;
+              }
+            }
+            lastEnergyKwh = currEnergy;
+          }
+        }
+
+        if (row.power_w !== null && row.power_w !== undefined) {
+          const currPower = Number(row.power_w);
+          if (Number.isFinite(currPower)) {
+            const clampedPower = Math.max(0, currPower);
+            if (prevPowerRow !== null) {
+              const dtMs = Math.min(Math.max(0, ts - prevPowerRow.timestamp), MAX_STEP_MS);
+              integratedKwh += (prevPowerRow.powerW * dtMs) / 3600000000;
+            }
+            prevPowerRow = { timestamp: ts, powerW: clampedPower };
+          }
+        }
+      }
+
+      const energyKwh = round2(energyDeltaKwh > 0 ? energyDeltaKwh : integratedKwh);
+      return {
+        month: bucket.month,
+        year: bucket.year,
+        monthNumber: bucket.monthNumber,
+        energyKwh,
+        hasData: sampleCount > 0,
+        sampleCount,
+        activeDays: activeDaySet.size
+      };
+    });
+
+    const totalEnergyKwh = round2(months.reduce((acc, m) => acc + m.energyKwh, 0));
+    const currentMonth = months[months.length - 1].month;
+
+    return {
+      deviceId,
+      currentMonth,
+      totalEnergyKwh,
+      months
     };
   }
 

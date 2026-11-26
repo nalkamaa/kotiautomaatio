@@ -30,6 +30,18 @@
       historyData: null,
       layout: null,
       hoverIndex: null
+    },
+    detailStats: {
+      period: 'week',
+      data: null,
+      loading: false
+    },
+    plugMonthly: {
+      data: null,
+      selectedMonth: null,
+      hoverIndex: null,
+      layout: null,
+      loading: false
     }
   };
 
@@ -113,6 +125,7 @@
     drawChart('main');
     if (appState.detailDeviceId) {
       drawChart('detail');
+      drawPlugMonthlyChart();
     }
   }
 
@@ -146,6 +159,91 @@
       );
     }
     return d.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  const FI_MONTHS_FULL = [
+    'Tammikuu',
+    'Helmikuu',
+    'Maaliskuu',
+    'Huhtikuu',
+    'Toukokuu',
+    'Kesäkuu',
+    'Heinäkuu',
+    'Elokuu',
+    'Syyskuu',
+    'Lokakuu',
+    'Marraskuu',
+    'Joulukuu'
+  ];
+
+  const FI_MONTHS_SHORT = [
+    'Tammi',
+    'Helmi',
+    'Maalis',
+    'Huhti',
+    'Touko',
+    'Kesä',
+    'Heinä',
+    'Elo',
+    'Syys',
+    'Loka',
+    'Marras',
+    'Joulu'
+  ];
+
+  function formatIsoDateFi(dateStr) {
+    if (!dateStr) return '--';
+    const parts = String(dateStr).split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return String(dateStr);
+    const [year, month, day] = parts;
+    return `${day}.${month}.${year}`;
+  }
+
+  function parseMonthParts(entry) {
+    if (entry && Number.isFinite(entry.year) && Number.isFinite(entry.monthNumber)) {
+      return { year: entry.year, monthNumber: entry.monthNumber };
+    }
+    const raw = typeof entry === 'string' ? entry : entry?.month;
+    if (raw) {
+      const [y, m] = String(raw).split('-').map(Number);
+      if (Number.isFinite(y) && Number.isFinite(m)) {
+        return { year: y, monthNumber: m };
+      }
+    }
+    return null;
+  }
+
+  function formatMonthFullFi(entry) {
+    const parts = parseMonthParts(entry);
+    if (!parts) return typeof entry === 'string' ? entry : entry?.month || '--';
+    const name = FI_MONTHS_FULL[parts.monthNumber - 1] || String(parts.monthNumber);
+    return `${name} ${parts.year}`;
+  }
+
+  function formatMonthShortFi(entry) {
+    const parts = parseMonthParts(entry);
+    if (!parts) return typeof entry === 'string' ? entry : entry?.month || '';
+    return FI_MONTHS_SHORT[parts.monthNumber - 1] || String(parts.monthNumber);
+  }
+
+  function niceEnergyAxisMax(rawMax) {
+    if (!Number.isFinite(rawMax) || rawMax <= 0) return 1;
+    const padded = rawMax * 1.18;
+    const exp = Math.floor(Math.log10(padded));
+    const mag = Math.pow(10, exp);
+    const norm = padded / mag;
+    let niceNorm;
+    if (norm <= 1.2) niceNorm = 1.2;
+    else if (norm <= 1.6) niceNorm = 1.6;
+    else if (norm <= 2) niceNorm = 2;
+    else if (norm <= 2.4) niceNorm = 2.4;
+    else if (norm <= 3) niceNorm = 3;
+    else if (norm <= 4) niceNorm = 4;
+    else if (norm <= 5) niceNorm = 5;
+    else if (norm <= 6) niceNorm = 6;
+    else if (norm <= 8) niceNorm = 8;
+    else niceNorm = 10;
+    return niceNorm * mag;
   }
 
   function showToast(msg) {
@@ -915,7 +1013,16 @@
       switchLine: isDark ? '#0A84FF' : '#007AFF',
       switchFill: isDark ? 'rgba(10, 132, 255, 0.14)' : 'rgba(0, 122, 255, 0.10)',
       crosshair: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.22)',
-      dotRing: isDark ? '#1C1C1E' : '#FFFFFF'
+      dotRing: isDark ? '#1C1C1E' : '#FFFFFF',
+      barFill: isDark ? 'rgba(48, 209, 88, 0.42)' : 'rgba(52, 199, 89, 0.36)',
+      barHover: isDark ? 'rgba(48, 209, 88, 0.70)' : 'rgba(52, 199, 89, 0.64)',
+      barSelectedTop: isDark ? '#30D158' : '#34C759',
+      barSelectedBottom: isDark ? '#1FA843' : '#24AD47',
+      barSelectedSlot: isDark ? 'rgba(48, 209, 88, 0.12)' : 'rgba(52, 199, 89, 0.10)',
+      barHoverSlot: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.035)',
+      barEmpty: isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)',
+      barValueText: isDark ? '#F5F5F7' : '#1D1D1F',
+      axisActiveText: isDark ? '#F5F5F7' : '#1D1D1F'
     };
   }
 
@@ -1623,6 +1730,566 @@
     }
   }
 
+  /* Detail Modal: Climate Sensor Statistics */
+  function syncDetailStatsPeriodButtons() {
+    document.querySelectorAll('[data-stats-period]').forEach((btn) => {
+      const active = btn.dataset.statsPeriod === appState.detailStats.period;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function renderDetailSensorStats() {
+    const gridEl = document.getElementById('detail-stats-grid');
+    const coverageEl = document.getElementById('detail-stats-coverage');
+    if (!gridEl || !coverageEl) return;
+
+    const { data, loading } = appState.detailStats;
+
+    if (loading && !data) {
+      coverageEl.textContent = 'Ladataan tilastoja...';
+      gridEl.innerHTML = [
+        { label: 'Kylmin päivä (ka.)', tone: 'cold' },
+        { label: 'Lämpimin päivä (ka.)', tone: 'warm' },
+        { label: 'Kylmin mitattu arvo', tone: 'cold' },
+        { label: 'Lämpimin mitattu arvo', tone: 'warm' }
+      ]
+        .map(
+          (item) => `
+            <div class="detail-stat-card">
+              <div class="detail-stat-head">
+                <span class="detail-stat-label">${item.label}</span>
+                <span class="detail-stat-dot ${item.tone}" aria-hidden="true"></span>
+              </div>
+              <div class="detail-stat-value is-empty">--</div>
+              <div class="detail-stat-date">Ladataan...</div>
+            </div>
+          `
+        )
+        .join('');
+      return;
+    }
+
+    const sampleCount = data?.sampleCount || 0;
+    const dayCount = data?.dayCount || 0;
+    const periodDays = data?.periodDays || 7;
+
+    if (!data || sampleCount === 0 || dayCount === 0) {
+      coverageEl.textContent = 'Ei mittauksia valitulla jaksolla';
+    } else if (dayCount < periodDays) {
+      const dayText = dayCount === 1 ? '1 päivän' : `${dayCount} päivän`;
+      coverageEl.textContent = `Perustuu ${dayText} mittauksiin (${sampleCount} mittausta)`;
+    } else {
+      coverageEl.textContent = `${dayCount} päivää • ${sampleCount} mittausta`;
+    }
+
+    const cd = data?.coldestDay || null;
+    const wd = data?.warmestDay || null;
+    const cr = data?.coldestReading || null;
+    const wr = data?.warmestReading || null;
+
+    const buildDaySub = (dayObj) => {
+      if (!dayObj || dayObj.minTemp === null || dayObj.minTemp === undefined || dayObj.maxTemp === null || dayObj.maxTemp === undefined) {
+        return '';
+      }
+      return `<div class="detail-stat-sub">Vaihtelu ${dayObj.minTemp.toFixed(1)}–${dayObj.maxTemp.toFixed(1)} °C</div>`;
+    };
+
+    const cards = [
+      {
+        label: 'Kylmin päivä (ka.)',
+        tone: 'cold',
+        value: cd && cd.avgTemp !== null && cd.avgTemp !== undefined ? `${cd.avgTemp.toFixed(1)} °C` : '--',
+        empty: !cd,
+        date: cd ? formatIsoDateFi(cd.date) : 'Ei mittauksia valitulla jaksolla',
+        subHtml: buildDaySub(cd)
+      },
+      {
+        label: 'Lämpimin päivä (ka.)',
+        tone: 'warm',
+        value: wd && wd.avgTemp !== null && wd.avgTemp !== undefined ? `${wd.avgTemp.toFixed(1)} °C` : '--',
+        empty: !wd,
+        date: wd ? formatIsoDateFi(wd.date) : 'Ei mittauksia valitulla jaksolla',
+        subHtml: buildDaySub(wd)
+      },
+      {
+        label: 'Kylmin mitattu arvo',
+        tone: 'cold',
+        value:
+          cr && cr.temperature !== null && cr.temperature !== undefined
+            ? `${cr.temperature.toFixed(1)} °C`
+            : '--',
+        empty: !cr,
+        date: cr ? formatFullDateTime(cr.timestamp) : 'Ei mittauksia valitulla jaksolla',
+        subHtml: cr ? '<div class="detail-stat-sub">Alin yksittäinen mittaus</div>' : ''
+      },
+      {
+        label: 'Lämpimin mitattu arvo',
+        tone: 'warm',
+        value:
+          wr && wr.temperature !== null && wr.temperature !== undefined
+            ? `${wr.temperature.toFixed(1)} °C`
+            : '--',
+        empty: !wr,
+        date: wr ? formatFullDateTime(wr.timestamp) : 'Ei mittauksia valitulla jaksolla',
+        subHtml: wr ? '<div class="detail-stat-sub">Ylin yksittäinen mittaus</div>' : ''
+      }
+    ];
+
+    gridEl.innerHTML = cards
+      .map(
+        (c) => `
+          <div class="detail-stat-card">
+            <div class="detail-stat-head">
+              <span class="detail-stat-label">${escapeHtml(c.label)}</span>
+              <span class="detail-stat-dot ${c.tone}" aria-hidden="true"></span>
+            </div>
+            <div class="detail-stat-value ${c.empty ? 'is-empty' : ''}">${escapeHtml(c.value)}</div>
+            <div class="detail-stat-date">${escapeHtml(c.date)}</div>
+            ${c.subHtml}
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  async function loadDetailSensorStats(deviceId, period = appState.detailStats.period, { silent = false } = {}) {
+    if (!deviceId) return;
+    appState.detailStats.period = period;
+    syncDetailStatsPeriodButtons();
+    if (!silent) {
+      appState.detailStats.loading = true;
+      appState.detailStats.data = null;
+      renderDetailSensorStats();
+    }
+    try {
+      const stats = await apiFetch(
+        `/api/sensor/stats?device_id=${encodeURIComponent(deviceId)}&period=${encodeURIComponent(period)}`
+      );
+      if (appState.detailDeviceId !== deviceId || appState.detailStats.period !== period) return;
+      appState.detailStats.data = stats;
+      appState.detailStats.loading = false;
+      renderDetailSensorStats();
+    } catch (err) {
+      if (appState.detailDeviceId !== deviceId) return;
+      appState.detailStats.loading = false;
+      renderDetailSensorStats();
+      if (!silent) {
+        showToast(`Tilastojen haku epäonnistui: ${err.message}`);
+      }
+    }
+  }
+
+  /* Detail Modal: Smart Plug Monthly Energy Consumption & Bar Chart */
+  function drawRoundedTopRect(ctx, x, y, width, height, radius) {
+    const r = Math.max(0, Math.min(radius, width / 2, height));
+    ctx.beginPath();
+    ctx.moveTo(x, y + height);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height);
+    ctx.closePath();
+  }
+
+  function formatBarEnergyLabel(kwh) {
+    if (!Number.isFinite(kwh) || kwh <= 0) return '';
+    if (kwh >= 100) return String(Math.round(kwh));
+    if (kwh >= 10) return kwh.toFixed(1);
+    return kwh.toFixed(2);
+  }
+
+  function renderPlugMonthlySummary() {
+    const summaryEl = document.getElementById('detail-plug-monthly-summary');
+    if (!summaryEl) return;
+
+    const { data, selectedMonth, loading } = appState.plugMonthly;
+    if (loading && !data) {
+      summaryEl.innerHTML = `
+        <div class="detail-monthly-box is-selected">
+          <div class="detail-monthly-label">Valittu kuukausi</div>
+          <div class="detail-monthly-value is-empty">--</div>
+          <div class="detail-monthly-meta">Ladataan tietoja...</div>
+        </div>
+        <div class="detail-monthly-box">
+          <div class="detail-monthly-label">Yhteensä (12 kk)</div>
+          <div class="detail-monthly-value is-empty">--</div>
+          <div class="detail-monthly-meta">Ladataan...</div>
+        </div>
+      `;
+      return;
+    }
+
+    const months = data?.months || [];
+    const activeEntry =
+      months.find((m) => m.month === selectedMonth) ||
+      months.find((m) => m.month === data?.currentMonth) ||
+      months[months.length - 1] ||
+      null;
+
+    const monthsWithData = months.filter((m) => m.hasData).length;
+    const totalEnergy = Number.isFinite(data?.totalEnergyKwh) ? data.totalEnergyKwh : 0;
+
+    let selectedValueHtml = '--';
+    let selectedEmptyClass = 'is-empty';
+    let selectedMeta = 'Ei mittauksia tältä kuulta';
+    const selectedTitle = activeEntry ? formatMonthFullFi(activeEntry) : 'Valittu kuukausi';
+    const isCurrent = Boolean(activeEntry && activeEntry.month === data?.currentMonth);
+
+    if (activeEntry && activeEntry.hasData) {
+      const kwh = Number.isFinite(activeEntry.energyKwh) ? activeEntry.energyKwh : 0;
+      selectedValueHtml = `${kwh.toFixed(2)} kWh`;
+      selectedEmptyClass = '';
+      const days = activeEntry.activeDays || 0;
+      const dayText = days === 1 ? '1 aktiivinen päivä' : `${days} aktiivista päivää`;
+      selectedMeta = isCurrent ? `${dayText} • Kuluva kuukausi` : dayText;
+    } else if (isCurrent) {
+      selectedMeta = 'Ei mittauksia tältä kuulta • Kuluva kuukausi';
+    }
+
+    summaryEl.innerHTML = `
+      <div class="detail-monthly-box is-selected">
+        <div class="detail-monthly-label">${escapeHtml(selectedTitle)}</div>
+        <div class="detail-monthly-value ${selectedEmptyClass}">${escapeHtml(selectedValueHtml)}</div>
+        <div class="detail-monthly-meta">${escapeHtml(selectedMeta)}</div>
+      </div>
+      <div class="detail-monthly-box">
+        <div class="detail-monthly-label">Yhteensä (${months.length || 12} kk)</div>
+        <div class="detail-monthly-value">${totalEnergy.toFixed(2)} kWh</div>
+        <div class="detail-monthly-meta">${monthsWithData} / ${months.length || 12} kk mittauksia</div>
+      </div>
+    `;
+  }
+
+  function populatePlugMonthSelect() {
+    const selectEl = document.getElementById('detail-plug-month-select');
+    if (!selectEl) return;
+
+    const months = appState.plugMonthly.data?.months || [];
+    if (!months.length) {
+      selectEl.innerHTML = '<option value="">Ei kuukausitietoja</option>';
+      selectEl.disabled = true;
+      return;
+    }
+
+    selectEl.disabled = false;
+    // Newest first for fast selection of current and recent months
+    const ordered = [...months].reverse();
+    selectEl.innerHTML = ordered
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m.month)}">${escapeHtml(formatMonthFullFi(m))}</option>`
+      )
+      .join('');
+
+    if (appState.plugMonthly.selectedMonth) {
+      selectEl.value = appState.plugMonthly.selectedMonth;
+    }
+  }
+
+  function drawPlugMonthlyChart() {
+    const section = document.getElementById('detail-plug-monthly-section');
+    const canvas = document.getElementById('detail-plug-monthly-canvas');
+    if (!section || section.classList.contains('hidden') || !canvas) return;
+    const wrap = canvas.parentElement;
+    if (!wrap) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const width = wrap.clientWidth;
+    const height = wrap.clientHeight;
+    if (!width || !height) return;
+
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    const colors = getThemeChartColors();
+    const months = appState.plugMonthly.data?.months || [];
+
+    if (appState.plugMonthly.loading && !months.length) {
+      ctx.fillStyle = colors.axisText;
+      ctx.font = '13px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Ladataan kuukausitilastoja...', width / 2, height / 2);
+      appState.plugMonthly.layout = null;
+      return;
+    }
+
+    if (!months.length) {
+      ctx.fillStyle = colors.axisText;
+      ctx.font = '13px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Ei kuukausikohtaisia energiatietoja.', width / 2, height / 2);
+      appState.plugMonthly.layout = null;
+      return;
+    }
+
+    const pad = { top: 24, right: 12, bottom: 38, left: 56 };
+    const plotW = Math.max(40, width - pad.left - pad.right);
+    const plotH = Math.max(40, height - pad.top - pad.bottom);
+
+    const rawMax = Math.max(0, ...months.map((m) => Number(m.energyKwh) || 0));
+    const maxKwh = niceEnergyAxisMax(rawMax);
+    const gridSteps = 4;
+
+    const formatYTick = (val) => {
+      if (maxKwh < 2) return `${val.toFixed(2)} kWh`;
+      if (maxKwh < 10) return `${val.toFixed(1)} kWh`;
+      return `${Math.round(val)} kWh`;
+    };
+
+    // Gridlines & Y-axis labels
+    ctx.lineWidth = 1;
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+    for (let i = 0; i <= gridSteps; i++) {
+      const y = pad.top + (plotH * i) / gridSteps;
+      ctx.strokeStyle = colors.grid;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+
+      const val = maxKwh - (maxKwh * i) / gridSteps;
+      ctx.fillStyle = colors.axisText;
+      ctx.textAlign = 'right';
+      ctx.fillText(formatYTick(val), pad.left - 8, y + 4);
+    }
+
+    const slotW = plotW / months.length;
+    const barW = Math.max(10, Math.min(34, slotW * 0.62));
+    const slots = [];
+
+    months.forEach((m, idx) => {
+      const slotLeft = pad.left + idx * slotW;
+      const slotRight = slotLeft + slotW;
+      const cx = slotLeft + slotW / 2;
+      const bx = cx - barW / 2;
+      const val = Number(m.energyKwh) || 0;
+      const isSelected = m.month === appState.plugMonthly.selectedMonth;
+      const isHovered = idx === appState.plugMonthly.hoverIndex;
+
+      // Subtle slot highlight for selected or hovered month
+      if (isSelected || isHovered) {
+        ctx.save();
+        ctx.fillStyle = isSelected ? colors.barSelectedSlot : colors.barHoverSlot;
+        const hiPad = Math.max(2, slotW * 0.08);
+        drawRoundedTopRect(
+          ctx,
+          slotLeft + hiPad,
+          pad.top - 4,
+          Math.max(8, slotW - hiPad * 2),
+          plotH + 4,
+          8
+        );
+        ctx.fill();
+        ctx.restore();
+      }
+
+      let by = pad.top + plotH;
+      let barH = 0;
+      if (val > 0) {
+        barH = Math.max(4, (val / maxKwh) * plotH);
+        by = pad.top + plotH - barH;
+        ctx.save();
+        drawRoundedTopRect(ctx, bx, by, barW, barH, Math.min(6, barW / 3, barH / 2));
+        if (isSelected) {
+          const grad = ctx.createLinearGradient(0, by, 0, pad.top + plotH);
+          grad.addColorStop(0, colors.barSelectedTop);
+          grad.addColorStop(1, colors.barSelectedBottom);
+          ctx.fillStyle = grad;
+        } else if (isHovered) {
+          ctx.fillStyle = colors.barHover;
+        } else {
+          ctx.fillStyle = colors.barFill;
+        }
+        ctx.fill();
+        ctx.restore();
+
+        // Value label above non-zero bar
+        const valLabel = formatBarEnergyLabel(val);
+        if (valLabel) {
+          ctx.save();
+          ctx.font = `${isSelected || isHovered ? '700' : '600'} 10px -apple-system, BlinkMacSystemFont, sans-serif`;
+          ctx.fillStyle = isSelected || isHovered ? colors.barValueText : colors.axisText;
+          ctx.textAlign = 'center';
+          ctx.fillText(valLabel, cx, Math.max(12, by - 5));
+          ctx.restore();
+        }
+      } else {
+        // Subtle baseline indicator for zero / no-data months
+        ctx.save();
+        ctx.fillStyle = isSelected ? colors.barSelectedTop : colors.barEmpty;
+        ctx.fillRect(bx, pad.top + plotH - 2, barW, 2);
+        ctx.restore();
+      }
+
+      // X-axis Finnish short month label + year marker at start & Jan
+      const shortLabel = formatMonthShortFi(m);
+      const parts = parseMonthParts(m);
+      ctx.save();
+      ctx.font = `${isSelected || isHovered ? '700' : '500'} 10.5px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.fillStyle = isSelected || isHovered ? colors.axisActiveText : colors.axisText;
+      ctx.textAlign = 'center';
+      ctx.fillText(shortLabel, cx, pad.top + plotH + 15);
+
+      if (parts && (idx === 0 || parts.monthNumber === 1)) {
+        const shortYear = `'${String(parts.year).slice(-2)}`;
+        ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillStyle = colors.axisText;
+        ctx.fillText(shortYear, cx, pad.top + plotH + 28);
+      }
+      ctx.restore();
+
+      slots.push({
+        idx,
+        slotLeft,
+        slotRight,
+        cx,
+        bx,
+        by,
+        barW,
+        barH,
+        monthData: m
+      });
+    });
+
+    appState.plugMonthly.layout = { pad, plotW, plotH, slots };
+  }
+
+  function renderPlugMonthlyEnergy() {
+    populatePlugMonthSelect();
+    renderPlugMonthlySummary();
+    requestAnimationFrame(() => drawPlugMonthlyChart());
+  }
+
+  function selectPlugMonth(monthKey) {
+    if (!monthKey) return;
+    appState.plugMonthly.selectedMonth = monthKey;
+    const selectEl = document.getElementById('detail-plug-month-select');
+    if (selectEl && selectEl.value !== monthKey) {
+      selectEl.value = monthKey;
+    }
+    renderPlugMonthlySummary();
+    drawPlugMonthlyChart();
+  }
+
+  function bindPlugMonthlyChartInteraction() {
+    const canvas = document.getElementById('detail-plug-monthly-canvas');
+    const tooltip = document.getElementById('detail-plug-monthly-tooltip');
+    if (!canvas || !tooltip) return;
+
+    const findSlotAt = (mx, my) => {
+      const layout = appState.plugMonthly.layout;
+      if (!layout) return null;
+      if (
+        mx < layout.pad.left ||
+        mx > layout.pad.left + layout.plotW ||
+        my < layout.pad.top - 12 ||
+        my > layout.pad.top + layout.plotH + 34
+      ) {
+        return null;
+      }
+      return layout.slots.find((s) => mx >= s.slotLeft && mx <= s.slotRight) || null;
+    };
+
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const slot = findSlotAt(mx, my);
+
+      if (!slot) {
+        canvas.style.cursor = 'default';
+        tooltip.classList.add('hidden');
+        if (appState.plugMonthly.hoverIndex !== null) {
+          appState.plugMonthly.hoverIndex = null;
+          drawPlugMonthlyChart();
+        }
+        return;
+      }
+
+      canvas.style.cursor = 'pointer';
+      if (appState.plugMonthly.hoverIndex !== slot.idx) {
+        appState.plugMonthly.hoverIndex = slot.idx;
+        drawPlugMonthlyChart();
+      }
+
+      const m = slot.monthData;
+      const kwh = Number.isFinite(m.energyKwh) ? m.energyKwh : 0;
+      const coverageLine = m.hasData
+        ? `<div>Aktiivisia päiviä: <strong>${m.activeDays || 0} pv</strong></div>`
+        : '<div>Ei mittauksia tältä kuulta</div>';
+
+      tooltip.innerHTML = `
+        <div class="chart-tooltip-time">${escapeHtml(formatMonthFullFi(m))}</div>
+        <div>Kulutus: <strong>${kwh.toFixed(2)} kWh</strong></div>
+        ${coverageLine}
+      `;
+      tooltip.classList.remove('hidden');
+
+      const ttW = tooltip.offsetWidth || 168;
+      const leftPos = slot.cx + ttW + 14 > rect.width ? slot.cx - ttW - 10 : slot.cx + 10;
+      tooltip.style.left = `${Math.max(8, leftPos)}px`;
+      tooltip.style.top = '10px';
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      canvas.style.cursor = 'default';
+      tooltip.classList.add('hidden');
+      if (appState.plugMonthly.hoverIndex !== null) {
+        appState.plugMonthly.hoverIndex = null;
+        drawPlugMonthlyChart();
+      }
+    });
+
+    canvas.addEventListener('click', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const slot = findSlotAt(mx, my);
+      if (slot && slot.monthData?.month) {
+        selectPlugMonth(slot.monthData.month);
+      }
+    });
+  }
+
+  async function loadPlugMonthlyEnergy(deviceId, { preserveSelection = false, silent = false } = {}) {
+    if (!deviceId) return;
+    if (!silent) {
+      appState.plugMonthly.loading = true;
+      appState.plugMonthly.data = null;
+      appState.plugMonthly.hoverIndex = null;
+      renderPlugMonthlyEnergy();
+    }
+    try {
+      const data = await apiFetch(
+        `/api/plug/monthly-energy?device_id=${encodeURIComponent(deviceId)}&months=12`
+      );
+      if (appState.detailDeviceId !== deviceId) return;
+      appState.plugMonthly.data = data;
+      appState.plugMonthly.loading = false;
+      const months = data?.months || [];
+      const currentSelectionValid =
+        preserveSelection &&
+        appState.plugMonthly.selectedMonth &&
+        months.some((m) => m.month === appState.plugMonthly.selectedMonth);
+      appState.plugMonthly.selectedMonth = currentSelectionValid
+        ? appState.plugMonthly.selectedMonth
+        : data?.currentMonth || months[months.length - 1]?.month || null;
+      renderPlugMonthlyEnergy();
+    } catch (err) {
+      if (appState.detailDeviceId !== deviceId) return;
+      appState.plugMonthly.loading = false;
+      renderPlugMonthlyEnergy();
+      if (!silent) {
+        showToast(`Kuukausikulutuksen haku epäonnistui: ${err.message}`);
+      }
+    }
+  }
+
   function renderDeviceDetailContent(deviceId) {
     const state = appState.data;
     if (!state || !deviceId) return false;
@@ -1676,19 +2343,24 @@
 
     // Sections visibility
     const climateSec = document.getElementById('detail-climate-section');
+    const climateStatsSec = document.getElementById('detail-climate-stats-section');
     const heroSec = document.getElementById('detail-status-hero-section');
     const plugSec = document.getElementById('detail-plug-section');
+    const plugMonthlySec = document.getElementById('detail-plug-monthly-section');
     const chartSec = document.getElementById('detail-chart-section');
     const chartTitleEl = document.getElementById('detail-chart-title');
     const detailClimateMetricsGrp = document.getElementById('detail-climate-metric-group');
     const detailPlugMetricsGrp = document.getElementById('detail-plug-metric-group');
     climateSec.classList.add('hidden');
+    climateStatsSec?.classList.add('hidden');
     heroSec.classList.add('hidden');
     plugSec.classList.add('hidden');
+    plugMonthlySec?.classList.add('hidden');
     chartSec.classList.add('hidden');
 
     if (category === 'plug') {
       plugSec.classList.remove('hidden');
+      plugMonthlySec?.classList.remove('hidden');
       chartSec.classList.remove('hidden');
       if (chartTitleEl) chartTitleEl.textContent = 'Tehon ja tilan historia';
       detailClimateMetricsGrp?.classList.add('hidden');
@@ -1745,6 +2417,7 @@
       }
     } else if (isClimateSensor(sensor)) {
       climateSec.classList.remove('hidden');
+      climateStatsSec?.classList.remove('hidden');
       chartSec.classList.remove('hidden');
       if (chartTitleEl) chartTitleEl.textContent = 'Historiatiedot';
       detailClimateMetricsGrp?.classList.remove('hidden');
@@ -1876,6 +2549,18 @@
     appState.detailDeviceId = deviceId;
     appState.detailChart.historyData = null;
     appState.detailChart.hoverIndex = null;
+    appState.detailStats = {
+      period: 'week',
+      data: null,
+      loading: true
+    };
+    appState.plugMonthly = {
+      data: null,
+      selectedMonth: null,
+      hoverIndex: null,
+      layout: null,
+      loading: true
+    };
 
     if (!renderDeviceDetailContent(deviceId)) {
       appState.detailDeviceId = null;
@@ -1886,8 +2571,12 @@
 
     const sensor = appState.data?.sensors?.find((s) => s.id === deviceId);
     const plug = !sensor ? appState.data?.plugs?.find((p) => p.id === deviceId) : null;
-    if ((sensor && isClimateSensor(sensor)) || plug) {
+    if (sensor && isClimateSensor(sensor)) {
       loadDetailHistory(deviceId);
+      loadDetailSensorStats(deviceId, 'week');
+    } else if (plug) {
+      loadDetailHistory(deviceId);
+      loadPlugMonthlyEnergy(deviceId);
     }
   }
 
@@ -1909,8 +2598,12 @@
       renderDeviceDetailContent(appState.detailDeviceId);
       const sensor = state.sensors.find((s) => s.id === appState.detailDeviceId);
       const plug = !sensor ? state.plugs.find((p) => p.id === appState.detailDeviceId) : null;
-      if ((sensor && isClimateSensor(sensor)) || plug) {
+      if (sensor && isClimateSensor(sensor)) {
         loadDetailHistory(appState.detailDeviceId);
+        loadDetailSensorStats(appState.detailDeviceId, appState.detailStats.period, { silent: true });
+      } else if (plug) {
+        loadDetailHistory(appState.detailDeviceId);
+        loadPlugMonthlyEnergy(appState.detailDeviceId, { preserveSelection: true, silent: true });
       }
     }
   }
@@ -2115,7 +2808,10 @@
     if (id === 'modal-device-detail') {
       appState.detailDeviceId = null;
       appState.detailChart.hoverIndex = null;
+      appState.plugMonthly.hoverIndex = null;
+      appState.plugMonthly.layout = null;
       document.getElementById('detail-chart-tooltip')?.classList.add('hidden');
+      document.getElementById('detail-plug-monthly-tooltip')?.classList.add('hidden');
     }
     if (id === 'modal-devices') {
       appState.pendingDeleteId = null;
@@ -2390,6 +3086,24 @@
       drawChart('detail');
     });
 
+    // Climate sensor stats period selector (Viikko / Kuukausi / Vuosi)
+    document.querySelectorAll('[data-stats-period]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const period = btn.dataset.statsPeriod;
+        if (!period || period === appState.detailStats.period) return;
+        appState.detailStats.period = period;
+        syncDetailStatsPeriodButtons();
+        if (appState.detailDeviceId) {
+          loadDetailSensorStats(appState.detailDeviceId, period);
+        }
+      });
+    });
+
+    // Smart plug monthly energy month selector
+    document.getElementById('detail-plug-month-select')?.addEventListener('change', (e) => {
+      selectPlugMonth(e.target.value);
+    });
+
     // Alert Settings Form
     document.getElementById('form-alerts').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2476,11 +3190,13 @@
 
     bindChartInteraction('main');
     bindChartInteraction('detail');
+    bindPlugMonthlyChartInteraction();
 
     window.addEventListener('resize', () => {
       drawChart('main');
       if (appState.detailDeviceId) {
         drawChart('detail');
+        drawPlugMonthlyChart();
       }
     });
   }

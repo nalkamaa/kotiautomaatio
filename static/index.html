@@ -324,11 +324,46 @@
           <div id="detail-climate-metrics" class="detail-metrics-grid"></div>
         </div>
 
+        <!-- Climate Sensor Statistics (Week / Month / Year) -->
+        <div id="detail-climate-stats-section" class="detail-subcard hidden">
+          <div class="detail-subcard-top">
+            <div class="detail-subcard-heading">
+              <div class="detail-chart-title">Tilastot</div>
+              <div id="detail-stats-coverage" class="detail-subcard-sub">Ladataan tilastoja...</div>
+            </div>
+            <div class="chip-group" role="group" aria-label="Tilastojakso">
+              <button type="button" class="chip active" data-stats-period="week" aria-pressed="true">Viikko</button>
+              <button type="button" class="chip" data-stats-period="month" aria-pressed="false">Kuukausi</button>
+              <button type="button" class="chip" data-stats-period="year" aria-pressed="false">Vuosi</button>
+            </div>
+          </div>
+          <div id="detail-stats-grid" class="detail-stats-grid"></div>
+        </div>
+
         <!-- Water leak / Smart button hero -->
         <div id="detail-status-hero-section" class="hidden"></div>
 
         <!-- Smart Plug control & metrics -->
         <div id="detail-plug-section" class="hidden"></div>
+
+        <!-- Smart Plug Monthly Energy Consumption & Bar Chart -->
+        <div id="detail-plug-monthly-section" class="detail-subcard hidden">
+          <div class="detail-subcard-top">
+            <div class="detail-subcard-heading">
+              <div class="detail-chart-title">Kuukausittainen energiankulutus</div>
+              <div id="detail-plug-monthly-subtitle" class="detail-subcard-sub">Valitse kuukausi tai klikkaa palkkia</div>
+            </div>
+            <label class="month-select-wrap">
+              <span class="sr-only">Valitse kuukausi</span>
+              <select id="detail-plug-month-select" class="month-select" aria-label="Valitse kuukausi"></select>
+            </label>
+          </div>
+          <div id="detail-plug-monthly-summary" class="detail-monthly-summary"></div>
+          <div class="chart-canvas-wrap chart-canvas-wrap-monthly">
+            <canvas id="detail-plug-monthly-canvas"></canvas>
+            <div id="detail-plug-monthly-tooltip" class="chart-tooltip hidden"></div>
+          </div>
+        </div>
 
         <!-- Shared Detail History Chart (used by both Climate Sensors and Smart Plugs) -->
         <div id="detail-chart-section" class="detail-chart-card hidden">

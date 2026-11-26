@@ -630,3 +630,281 @@ test('getHistoryGapStart ja /api/history täyttävät 24h aukon vaikka maxTimest
   const spanHours = (hist.points[hist.points.length - 1].timestamp - hist.points[0].timestamp) / hourMs;
   assert.ok(spanHours >= 23, `Expected >= 23h span, got ${spanHours.toFixed(2)}h`);
 });
+
+test('DashboardStorage.getSensorStats laskee kylmimmän/lämpimimmän päivän ja ääriarvot viikko/kuukausi/vuosi-jaksoilla', (t) => {
+  const dbPath = createTempDbPath();
+  const storage = new DashboardStorage(dbPath);
+  t.after(() => {
+    storage.close();
+    for (const suffix of ['', '-wal', '-shm']) {
+      const f = `${dbPath}${suffix}`;
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  });
+
+  const devId = 'sensor.takapiha_stats';
+  const now = new Date();
+  const localDayTs = (daysAgo, hour, minute = 0) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, minute, 0, 0).getTime();
+  const fmtDate = (ts) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  // Seed points across week, month, and year boundaries:
+  // - 2 days ago: cold average (-4.0 C avg: -5.0, -3.0)
+  // - 1 day ago: warm average (2.0 C avg: 1.5, 2.5), plus one extreme spike/dip test
+  // - 3 days ago: moderate average (-1.0 C avg: -7.2 single coldest reading in week, +5.2 single warmest reading in week)
+  // - 15 days ago (within month, outside week): very warm average (12.0 C: 10.0, 14.0)
+  // - 120 days ago (within year, outside month): very cold average (-14.5 C: -18.3, -10.7)
+  // - 400 days ago (outside year): should be excluded
+  const points = [
+    { timestamp: localDayTs(400, 12), temperature: -30.0 },
+    { timestamp: localDayTs(120, 6), temperature: -18.3 },
+    { timestamp: localDayTs(120, 14), temperature: -10.7 },
+    { timestamp: localDayTs(15, 10), temperature: 10.0 },
+    { timestamp: localDayTs(15, 15), temperature: 14.0 },
+    { timestamp: localDayTs(3, 4), temperature: -7.2 },
+    { timestamp: localDayTs(3, 15), temperature: 5.2 },
+    { timestamp: localDayTs(2, 8), temperature: -5.0 },
+    { timestamp: localDayTs(2, 16), temperature: -3.0 },
+    { timestamp: localDayTs(1, 9), temperature: 1.5 },
+    { timestamp: localDayTs(1, 14), temperature: 2.5 }
+  ];
+
+  const insertStmt = storage.db.prepare(
+    'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL)'
+  );
+  for (const p of points) {
+    insertStmt.run(devId, p.timestamp, p.temperature);
+  }
+  // Also insert a row with NULL temperature to ensure it is ignored
+  insertStmt.run(devId, localDayTs(1, 12), null);
+
+  // 1. Week stats (and invalid period defaults to week)
+  const weekStats = storage.getSensorStats(devId, 'week');
+  assert.equal(weekStats.deviceId, devId);
+  assert.equal(weekStats.period, 'week');
+  assert.equal(weekStats.periodDays, 7);
+  assert.equal(weekStats.sampleCount, 6);
+  assert.equal(weekStats.dayCount, 3);
+  assert.equal(weekStats.earliestTimestamp, localDayTs(3, 4));
+  assert.equal(weekStats.latestTimestamp, localDayTs(1, 14));
+  // Coldest day by avg is 2 days ago (-4.0 C), even though 3 days ago had the single coldest reading (-7.2 C)
+  assert.deepEqual(weekStats.coldestDay, {
+    date: fmtDate(localDayTs(2, 8)),
+    avgTemp: -4.0,
+    minTemp: -5.0,
+    maxTemp: -3.0,
+    sampleCount: 2
+  });
+  // Warmest day by avg is 1 day ago (2.0 C), even though 3 days ago had single warmest reading (5.2 C)
+  assert.deepEqual(weekStats.warmestDay, {
+    date: fmtDate(localDayTs(1, 9)),
+    avgTemp: 2.0,
+    minTemp: 1.5,
+    maxTemp: 2.5,
+    sampleCount: 2
+  });
+  assert.deepEqual(weekStats.coldestReading, {
+    temperature: -7.2,
+    timestamp: localDayTs(3, 4)
+  });
+  assert.deepEqual(weekStats.warmestReading, {
+    temperature: 5.2,
+    timestamp: localDayTs(3, 15)
+  });
+
+  const invalidPeriodStats = storage.getSensorStats(devId, 'invalid_period');
+  assert.equal(invalidPeriodStats.period, 'week');
+  assert.equal(invalidPeriodStats.periodDays, 7);
+  assert.equal(invalidPeriodStats.sampleCount, 6);
+
+  // 2. Month stats (includes 15 days ago)
+  const monthStats = storage.getSensorStats(devId, 'month');
+  assert.equal(monthStats.period, 'month');
+  assert.equal(monthStats.periodDays, 30);
+  assert.equal(monthStats.sampleCount, 8);
+  assert.equal(monthStats.dayCount, 4);
+  assert.equal(monthStats.warmestDay.avgTemp, 12.0);
+  assert.equal(monthStats.warmestReading.temperature, 14.0);
+  assert.equal(monthStats.coldestDay.avgTemp, -4.0);
+
+  // 3. Year stats (includes 120 days ago, excludes 400 days ago)
+  const yearStats = storage.getSensorStats(devId, 'year');
+  assert.equal(yearStats.period, 'year');
+  assert.equal(yearStats.periodDays, 365);
+  assert.equal(yearStats.sampleCount, 10);
+  assert.equal(yearStats.dayCount, 5);
+  assert.equal(yearStats.coldestDay.avgTemp, -14.5);
+  assert.equal(yearStats.coldestReading.temperature, -18.3);
+  assert.equal(yearStats.warmestReading.temperature, 14.0);
+
+  // 4. Empty sensor stats
+  const emptyStats = storage.getSensorStats('sensor.nonexistent', 'month');
+  assert.deepEqual(emptyStats, {
+    deviceId: 'sensor.nonexistent',
+    period: 'month',
+    periodDays: 30,
+    sampleCount: 0,
+    dayCount: 0,
+    earliestTimestamp: null,
+    latestTimestamp: null,
+    coldestDay: null,
+    warmestDay: null,
+    coldestReading: null,
+    warmestReading: null
+  });
+});
+
+test('DashboardStorage.getPlugMonthlyEnergy laskee kuukausikulutukset, nollaukset ja power_w-varalaskennan oikein', (t) => {
+  const dbPath = createTempDbPath();
+  const storage = new DashboardStorage(dbPath);
+  t.after(() => {
+    storage.close();
+    for (const suffix of ['', '-wal', '-shm']) {
+      const f = `${dbPath}${suffix}`;
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  });
+
+  const now = new Date();
+  const monthTs = (monthsAgo, day, hour = 12, minute = 0) =>
+    new Date(now.getFullYear(), now.getMonth() - monthsAgo, day, hour, minute, 0, 0).getTime();
+  const monthKey = (monthsAgo) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+
+  const insertStmt = storage.db.prepare(
+    'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, NULL, NULL, NULL, ?, ?, ?)'
+  );
+
+  // Plug 1: multi-month energy_kwh deltas + pre-window reading + counter reset
+  const plug1 = 'plug.monthly_delta_test';
+  // Reading before 3-month window (4 months ago): 100.0 kWh
+  insertStmt.run(plug1, monthTs(4, 25, 10), 50, 100.0, 1);
+  // 2 months ago: 100.0 -> 104.5 (+4.5), then 104.5 -> 110.25 (+5.75) => total 10.25 kWh across 2 active days
+  insertStmt.run(plug1, monthTs(2, 5, 10), 100, 104.5, 1);
+  insertStmt.run(plug1, monthTs(2, 18, 15), 100, 110.25, 1);
+  // 1 month ago: 110.25 -> 112.25 (+2.0), counter reset to 0.5 (ignored), then 0.5 -> 3.0 (+2.5) => total 4.50 kWh
+  insertStmt.run(plug1, monthTs(1, 3, 10), 80, 112.25, 1);
+  insertStmt.run(plug1, monthTs(1, 10, 10), 80, 0.5, 1);
+  insertStmt.run(plug1, monthTs(1, 10, 18), 80, 3.0, 1);
+  // Current month: 3.0 -> 5.75 (+2.75) => total 2.75 kWh
+  insertStmt.run(plug1, monthTs(0, 1, 8), 60, 5.75, 1);
+
+  const res1 = storage.getPlugMonthlyEnergy(plug1, 3);
+  assert.equal(res1.deviceId, plug1);
+  assert.equal(res1.currentMonth, monthKey(0));
+  assert.equal(res1.months.length, 3);
+  assert.equal(res1.months[0].month, monthKey(2));
+  assert.equal(res1.months[0].energyKwh, 10.25);
+  assert.equal(res1.months[0].hasData, true);
+  assert.equal(res1.months[0].sampleCount, 2);
+  assert.equal(res1.months[0].activeDays, 2);
+
+  assert.equal(res1.months[1].month, monthKey(1));
+  assert.equal(res1.months[1].energyKwh, 4.5);
+  assert.equal(res1.months[1].sampleCount, 3);
+  assert.equal(res1.months[1].activeDays, 2);
+
+  assert.equal(res1.months[2].month, monthKey(0));
+  assert.equal(res1.months[2].energyKwh, 2.75);
+  assert.equal(res1.months[2].sampleCount, 1);
+  assert.equal(res1.months[2].activeDays, 1);
+  assert.equal(res1.totalEnergyKwh, 17.5);
+
+  // Plug 2: legacy power_w fallback integration (energy_kwh = NULL) with 1h step cap
+  const plug2 = 'plug.power_fallback_test';
+  // 1000W at 10:00, 1000W at 10:30 (0.5h => 0.5 kWh), 500W at 14:30 (4h gap capped at 1h => 1.0 kWh), 0W at 15:30 (1h * 500W => 0.5 kWh)
+  // Total = 2.0 kWh
+  insertStmt.run(plug2, monthTs(0, 1, 10, 0), 1000, null, 1);
+  insertStmt.run(plug2, monthTs(0, 1, 10, 30), 1000, null, 1);
+  insertStmt.run(plug2, monthTs(0, 1, 14, 30), 500, null, 1);
+  insertStmt.run(plug2, monthTs(0, 1, 15, 30), 0, null, 0);
+
+  const res2 = storage.getPlugMonthlyEnergy(plug2, 6);
+  assert.equal(res2.months.length, 6);
+  const currM = res2.months[res2.months.length - 1];
+  assert.equal(currM.month, monthKey(0));
+  assert.equal(currM.energyKwh, 2.0);
+  assert.equal(currM.hasData, true);
+  assert.equal(currM.sampleCount, 4);
+  assert.equal(currM.activeDays, 1);
+  assert.equal(res2.months[0].hasData, false);
+  assert.equal(res2.months[0].energyKwh, 0);
+
+  // Clamping monthsCount (0 -> 1, 99 -> 24, default -> 12)
+  assert.equal(storage.getPlugMonthlyEnergy(plug2, 0).months.length, 1);
+  assert.equal(storage.getPlugMonthlyEnergy(plug2, 99).months.length, 24);
+  assert.equal(storage.getPlugMonthlyEnergy(plug2).months.length, 12);
+
+  // Demo plug should have realistic multi-month data seeded
+  const demoPlugEnergy = storage.getPlugMonthlyEnergy('plug.olohuone', 12);
+  assert.equal(demoPlugEnergy.months.length, 12);
+  assert.ok(demoPlugEnergy.totalEnergyKwh > 10, `Expected demo plug total > 10 kWh, got ${demoPlugEnergy.totalEnergyKwh}`);
+  assert.ok(demoPlugEnergy.months.filter((m) => m.hasData).length >= 5);
+});
+
+test('REST API: /api/sensor/stats ja /api/plug/monthly-energy validoivat parametrit ja palauttavat oikean rakenteen', async (t) => {
+  const dbPath = createTempDbPath();
+  const { server } = createAppServer({ dbPath, enableBackgroundPoll: false });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    for (const suffix of ['', '-wal', '-shm']) {
+      const f = `${dbPath}${suffix}`;
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  });
+
+  // 400 when device_id missing
+  const stats400 = await fetch(`${baseUrl}/api/sensor/stats`);
+  assert.equal(stats400.status, 400);
+
+  const plug400 = await fetch(`${baseUrl}/api/plug/monthly-energy`);
+  assert.equal(plug400.status, 400);
+
+  // GET /api/sensor/stats for seeded demo sensor
+  for (const [period, expectedDays] of [
+    ['week', 7],
+    ['month', 30],
+    ['year', 365]
+  ]) {
+    const res = await fetch(`${baseUrl}/api/sensor/stats?device_id=sensor.parveke&period=${period}`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.deviceId, 'sensor.parveke');
+    assert.equal(data.period, period);
+    assert.equal(data.periodDays, expectedDays);
+    assert.ok(data.sampleCount > 0);
+    assert.ok(data.dayCount >= 1);
+    assert.equal(typeof data.earliestTimestamp, 'number');
+    assert.equal(typeof data.latestTimestamp, 'number');
+    assert.equal(typeof data.coldestDay.avgTemp, 'number');
+    assert.equal(typeof data.warmestDay.avgTemp, 'number');
+    assert.equal(typeof data.coldestReading.temperature, 'number');
+    assert.equal(typeof data.warmestReading.temperature, 'number');
+    assert.ok(data.coldestReading.temperature <= data.warmestReading.temperature);
+    assert.ok(data.coldestDay.avgTemp <= data.warmestDay.avgTemp);
+  }
+
+  // GET /api/plug/monthly-energy for seeded demo plug
+  const plugRes = await fetch(`${baseUrl}/api/plug/monthly-energy?device_id=plug.olohuone&months=12`);
+  assert.equal(plugRes.status, 200);
+  const plugData = await plugRes.json();
+  assert.equal(plugData.deviceId, 'plug.olohuone');
+  assert.match(plugData.currentMonth, /^\d{4}-\d{2}$/);
+  assert.equal(plugData.months.length, 12);
+  assert.equal(plugData.months[11].month, plugData.currentMonth);
+  assert.equal(typeof plugData.totalEnergyKwh, 'number');
+  assert.ok(plugData.totalEnergyKwh > 0);
+  assert.equal(plugData.months[11].hasData, true);
+  assert.ok(plugData.months[11].sampleCount > 0);
+  assert.ok(plugData.months[11].activeDays >= 1);
+});

@@ -325,6 +325,28 @@ function createAppServer({
           return sendJson(res, 200, storage.getHistory(deviceId, range));
         }
 
+        if (req.method === 'GET' && pathname === '/api/sensor/stats') {
+          const deviceId = url.searchParams.get('device_id');
+          const period = url.searchParams.get('period') || 'week';
+          if (!deviceId) {
+            return sendJson(res, 400, { error: 'device_id-parametri puuttuu.' });
+          }
+          return sendJson(res, 200, storage.getSensorStats(deviceId, period));
+        }
+
+        if (req.method === 'GET' && pathname === '/api/plug/monthly-energy') {
+          const deviceId = url.searchParams.get('device_id');
+          const months = url.searchParams.get('months');
+          if (!deviceId) {
+            return sendJson(res, 400, { error: 'device_id-parametri puuttuu.' });
+          }
+          return sendJson(
+            res,
+            200,
+            storage.getPlugMonthlyEnergy(deviceId, months !== null ? months : 12)
+          );
+        }
+
         if (req.method === 'POST' && pathname === '/api/plug/toggle') {
           const body = await readJsonBody(req);
           if (!body.deviceId) {
