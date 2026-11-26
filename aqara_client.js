@@ -60,7 +60,8 @@ function isSensorModel(model = '') {
     m.includes('th-s') ||
     m.includes('temp') ||
     m.includes('sensor') ||
-    m.includes('lumi.')
+    m.includes('lumi.') ||
+    m.includes('aqara.')
   );
 }
 
@@ -69,6 +70,121 @@ function parseAqaraNumber(val, divisor = 1) {
   const num = Number(val);
   if (Number.isNaN(num)) return null;
   return Number((num / divisor).toFixed(2));
+}
+
+/**
+ * Converts Aqara battery readings to 0–100%.
+ * Aqara Zigbee sensors report `8.0.2008` in millivolts (CR2032, ~2700–3315 mV),
+ * while `8.0.2001` reports Aqara's computed percentage directly (0–100).
+ * Piecewise curve calibrated against Aqara Cloud's official `8.0.2001` values:
+ * 2700 mV -> 0 %, 2900 mV -> 60 %, 3005 mV -> 100 %.
+ */
+function normalizeBatteryLevel(rawVal) {
+  if (rawVal === undefined || rawVal === null || Number.isNaN(Number(rawVal))) {
+    return null;
+  }
+  const num = Number(rawVal);
+  if (num <= 0) return 0;
+  if (num <= 100) {
+    return Math.min(100, Math.max(0, Math.round(num)));
+  }
+  if (num >= 3005) return 100;
+  if (num <= 2700) return 1;
+  const pct =
+    num <= 2900
+      ? Math.round(((num - 2700) / (2900 - 2700)) * 60)
+      : Math.round(60 + ((num - 2900) / (3005 - 2900)) * 40);
+  return Math.min(100, Math.max(1, pct));
+}
+
+function isClimateSensorModel(model = '') {
+  const m = model.toLowerCase();
+  if (isHubModel(m) || isPlugModel(m)) return false;
+  if (m.includes('wleak') || m.includes('remote')) return false;
+  return (
+    m.includes('sensor_ht') ||
+    m.includes('wsdcgq') ||
+    m.includes('weather') ||
+    m.includes('th-s') ||
+    m.includes('temp')
+  );
+}
+
+/**
+ * Aggregates raw Aqara `fetch.resource.history` records (which emit temperature,
+ * humidity, and pressure as separate entries a few milliseconds apart) into
+ * unified chronological measurement points.
+ */
+function aggregateHistoryRecords(records, bucketMs = 10000) {
+  if (!Array.isArray(records) || records.length === 0) return [];
+
+  const parsed = [];
+  for (const item of records) {
+    const ts = Number(item.timeStamp ?? item.timestamp);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    const rid = String(item.resourceId || '');
+    const rawVal = parseAqaraNumber(item.value);
+    if (rawVal === null) continue;
+    parsed.push({ ts, rid, rawVal });
+  }
+
+  if (parsed.length === 0) return [];
+  parsed.sort((a, b) => a.ts - b.ts);
+
+  const clusters = [];
+  let current = null;
+
+  for (const entry of parsed) {
+    if (!current || entry.ts - current.startTs > bucketMs) {
+      current = {
+        startTs: entry.ts,
+        timestamp: entry.ts,
+        temperature: null,
+        humidity: null,
+        pressure: null,
+        powerW: null,
+        energyKwh: null,
+        isOn: null
+      };
+      clusters.push(current);
+    } else {
+      current.timestamp = entry.ts;
+    }
+
+    if (entry.rid === RESOURCE_IDS.TEMPERATURE) {
+      current.temperature = Number((entry.rawVal / 100).toFixed(1));
+    } else if (entry.rid === RESOURCE_IDS.HUMIDITY) {
+      current.humidity = Number((entry.rawVal / 100).toFixed(1));
+    } else if (entry.rid === RESOURCE_IDS.PRESSURE) {
+      current.pressure = Number((entry.rawVal / 100).toFixed(1));
+    } else if (entry.rid === RESOURCE_IDS.POWER_W) {
+      current.powerW = Number(entry.rawVal.toFixed(1));
+    } else if (entry.rid === RESOURCE_IDS.ENERGY_KWH) {
+      current.energyKwh = Number((entry.rawVal / 1000).toFixed(3));
+    } else if (entry.rid === RESOURCE_IDS.PLUG_SWITCH) {
+      current.isOn = entry.rawVal === 1;
+    }
+  }
+
+  return clusters
+    .filter(
+      (c) =>
+        c.temperature !== null ||
+        c.humidity !== null ||
+        c.pressure !== null ||
+        c.powerW !== null ||
+        c.energyKwh !== null ||
+        c.isOn !== null
+    )
+    .map(({ timestamp, temperature, humidity, pressure, powerW, energyKwh, isOn }) => ({
+      timestamp,
+      temperature,
+      humidity,
+      pressure,
+      powerW,
+      energyKwh,
+      isOn
+    }));
 }
 
 class AqaraClient {
@@ -211,8 +327,65 @@ class AqaraClient {
   }
 
   async queryDevices(pageNum = 1, pageSize = 100) {
-    const result = await this.callIntent('query.device.info', { pageNum, pageSize }, true);
-    return Array.isArray(result?.data) ? result.data : [];
+    const all = [];
+    let currentPage = pageNum;
+    const maxPages = 20;
+
+    for (let i = 0; i < maxPages; i++) {
+      const result = await this.callIntent(
+        'query.device.info',
+        { pageNum: currentPage, pageSize },
+        true
+      );
+      const batch = Array.isArray(result?.data) ? result.data : [];
+      all.push(...batch);
+      const totalCount = Number(result?.totalCount || 0);
+      if (batch.length === 0 || batch.length < pageSize || (totalCount > 0 && all.length >= totalCount)) {
+        break;
+      }
+      currentPage++;
+    }
+    return all;
+  }
+
+  async queryPositions() {
+    const positionMap = new Map();
+    const fetchPageList = async (parentPositionId = '') => {
+      const items = [];
+      let pageNum = 1;
+      const pageSize = 100;
+      for (let i = 0; i < 10; i++) {
+        const params = { pageNum, pageSize };
+        if (parentPositionId) {
+          params.parentPositionId = parentPositionId;
+        }
+        const result = await this.callIntent('query.position.info', params, true);
+        const batch = Array.isArray(result?.data) ? result.data : [];
+        items.push(...batch);
+        const totalCount = Number(result?.totalCount || 0);
+        if (batch.length === 0 || batch.length < pageSize || (totalCount > 0 && items.length >= totalCount)) {
+          break;
+        }
+        pageNum++;
+      }
+      return items;
+    };
+
+    const homes = await fetchPageList('');
+    for (const home of homes) {
+      if (home?.positionId && home?.positionName) {
+        positionMap.set(home.positionId, home.positionName);
+      }
+      if (home?.positionId) {
+        const rooms = await fetchPageList(home.positionId);
+        for (const room of rooms) {
+          if (room?.positionId && room?.positionName) {
+            positionMap.set(room.positionId, room.positionName);
+          }
+        }
+      }
+    }
+    return positionMap;
   }
 
   async queryResourceValues(resources) {
@@ -252,7 +425,10 @@ class AqaraClient {
       throw new Error('Aqara API -tunnukset tai Access Token puuttuvat.');
     }
 
-    const rawDevices = await this.queryDevices(1, 100);
+    const [rawDevices, positionMap] = await Promise.all([
+      this.queryDevices(1, 100),
+      this.queryPositions().catch(() => new Map())
+    ]);
     if (rawDevices.length === 0) {
       throw new Error(
         `Kirjautuminen alueelle '${this.region.toUpperCase()}' onnistui, mutta tältä palvelimelta löytyi 0 laitetta (totalCount: 0). Oikeat laitteesi ovat Euroopan (EU) palvelimella eivätkä näy Kiinan (CN) palvelimella.`
@@ -282,11 +458,19 @@ class AqaraClient {
 
     const values = await this.queryResourceValues(resourceRequests);
     const byDevice = new Map();
+    const lastReportByDevice = new Map();
     for (const item of values) {
       if (!byDevice.has(item.subjectId)) {
         byDevice.set(item.subjectId, {});
       }
       byDevice.get(item.subjectId)[item.resourceId] = item.value;
+      const ts = Number(item.timeStamp ?? item.timestamp);
+      if (Number.isFinite(ts) && ts > 0) {
+        const prevTs = lastReportByDevice.get(item.subjectId) || 0;
+        if (ts > prevTs) {
+          lastReportByDevice.set(item.subjectId, ts);
+        }
+      }
     }
 
     let hub = null;
@@ -296,10 +480,16 @@ class AqaraClient {
     for (const dev of rawDevices) {
       const online = Number(dev.state) === 1;
       const name = dev.deviceName || dev.model || dev.did;
+      const resolvedPositionName =
+        dev.positionName || (dev.positionId ? positionMap.get(dev.positionId) : '') || '';
       const room =
-        dev.positionName && dev.positionName !== 'Koti'
-          ? dev.positionName
+        resolvedPositionName &&
+        resolvedPositionName !== 'Koti' &&
+        resolvedPositionName !== 'Default Room'
+          ? resolvedPositionName
           : dev.deviceName || dev.model || dev.did;
+      const lastReportAt = lastReportByDevice.get(dev.did) || null;
+      const createTime = Number(dev.createTime) || null;
 
       if (isHubModel(dev.model) && !hub) {
         hub = {
@@ -332,7 +522,9 @@ class AqaraClient {
           isOn,
           powerW: isOn ? powerW : 0,
           energyKwh,
-          voltageV: 230.0
+          voltageV: 230.0,
+          lastReportAt,
+          createTime
         });
       } else if (isSensorModel(dev.model)) {
         // Aqara reports temperature/humidity in hundredths (e.g. 2165 -> 21.65 °C, 82 -> 0.82 °C) and pressure in Pa (101420 -> 1014.2 hPa)
@@ -346,13 +538,14 @@ class AqaraClient {
         const pressure =
           rawPressure !== null ? Number((rawPressure / 100).toFixed(1)) : null;
         const reportedBattery =
-          parseAqaraNumber(resMap[RESOURCE_IDS.BATTERY_LEVEL]) ??
-          parseAqaraNumber(resMap[RESOURCE_IDS.BATTERY_VOLTAGE_STATUS]);
-        const batteryDead = !online || reportedBattery === 0;
+          parseAqaraNumber(resMap[RESOURCE_IDS.BATTERY_VOLTAGE_STATUS]) ??
+          parseAqaraNumber(resMap[RESOURCE_IDS.BATTERY_LEVEL]);
+        const normalizedBattery = normalizeBatteryLevel(reportedBattery);
+        const batteryDead = !online || normalizedBattery === 0;
         const battery = !online
           ? 0
-          : reportedBattery !== null
-          ? Math.min(100, Math.max(0, Math.round(reportedBattery)))
+          : normalizedBattery !== null
+          ? normalizedBattery
           : 100;
         const labelLower = `${name} ${room}`.toLowerCase();
         const isOutdoor = [
@@ -379,12 +572,122 @@ class AqaraClient {
           temperature,
           humidity,
           pressure,
-          battery
+          battery,
+          lastReportAt,
+          createTime
         });
       }
     }
 
     return { hub, sensors, plugs };
+  }
+
+  /**
+   * Fetches raw historical resource logs via `fetch.resource.history` (up to last 7 days),
+   * paging through `scanId` automatically.
+   */
+  async fetchResourceHistory(
+    subjectId,
+    { resourceIds, startTime, endTime = Date.now(), pageSize = 300, maxPages = 15 } = {}
+  ) {
+    if (!this.hasCredentials() || !this.hasToken()) {
+      throw new Error('Aqara API -tunnukset tai Access Token puuttuvat.');
+    }
+    if (!subjectId || !Array.isArray(resourceIds) || resourceIds.length === 0) {
+      return [];
+    }
+
+    const now = Date.now();
+    // Aqara API enforces a 7-day lookback limit; stay 5 minutes inside to avoid clock-skew rejections.
+    const earliestAllowed = now - (7 * 24 * 60 * 60 * 1000 - 5 * 60 * 1000);
+    const clampedStart = Math.max(earliestAllowed, Math.floor(Number(startTime) || earliestAllowed));
+    const clampedEnd = Math.max(clampedStart + 1000, Math.floor(Number(endTime) || now));
+    const size = Math.min(300, Math.max(1, Math.floor(pageSize)));
+
+    const allRecords = [];
+    let scanId = null;
+
+    for (let page = 0; page < maxPages; page++) {
+      const payload = {
+        subjectId,
+        resourceIds,
+        startTime: String(clampedStart),
+        endTime: String(clampedEnd),
+        size
+      };
+      if (scanId) {
+        payload.scanId = scanId;
+      }
+
+      const result = await this.callIntent('fetch.resource.history', payload, true);
+      const batch = Array.isArray(result)
+        ? result
+        : Array.isArray(result?.data)
+        ? result.data
+        : [];
+      if (batch.length === 0) break;
+
+      allRecords.push(...batch);
+
+      const nextScanId = result && !Array.isArray(result) ? result.scanId : null;
+      if (!nextScanId || nextScanId === '-1' || nextScanId === scanId || batch.length < size) {
+        break;
+      }
+      scanId = String(nextScanId);
+    }
+
+    return allRecords;
+  }
+
+  /**
+   * Fetches and aggregates climate history (temperature, humidity, optional pressure)
+   * for a single sensor device.
+   */
+  async fetchClimateHistoryForDevice(device, { startTime, endTime = Date.now(), maxPages = 15 } = {}) {
+    if (!device || !device.id || !isClimateSensorModel(device.model)) {
+      return [];
+    }
+    const modelLower = (device.model || '').toLowerCase();
+    const resourceIds = [RESOURCE_IDS.TEMPERATURE, RESOURCE_IDS.HUMIDITY];
+    if (!modelLower.includes('sensor_ht')) {
+      resourceIds.push(RESOURCE_IDS.PRESSURE);
+    }
+    const rawRecords = await this.fetchResourceHistory(device.id, {
+      resourceIds,
+      startTime,
+      endTime,
+      pageSize: 300,
+      maxPages
+    });
+    return aggregateHistoryRecords(rawRecords);
+  }
+
+  /**
+   * Fetches and aggregates smart plug history (power W, cumulative energy kWh, and switch state).
+   * Queries power/energy separately from switch heartbeats so frequent switch reports never
+   * crowd out power/energy samples.
+   */
+  async fetchPlugHistoryForDevice(device, { startTime, endTime = Date.now(), maxPages = 15 } = {}) {
+    if (!device || !device.id) {
+      return [];
+    }
+    const [powerEnergyRecords, switchRecords] = await Promise.all([
+      this.fetchResourceHistory(device.id, {
+        resourceIds: [RESOURCE_IDS.POWER_W, RESOURCE_IDS.ENERGY_KWH],
+        startTime,
+        endTime,
+        pageSize: 300,
+        maxPages
+      }),
+      this.fetchResourceHistory(device.id, {
+        resourceIds: [RESOURCE_IDS.PLUG_SWITCH],
+        startTime,
+        endTime,
+        pageSize: 300,
+        maxPages
+      })
+    ]);
+    return aggregateHistoryRecords([...powerEnergyRecords, ...switchRecords]);
   }
 }
 
@@ -392,5 +695,8 @@ module.exports = {
   REGIONS,
   RESOURCE_IDS,
   computeSignature,
+  normalizeBatteryLevel,
+  isClimateSensorModel,
+  aggregateHistoryRecords,
   AqaraClient
 };

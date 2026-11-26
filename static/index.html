@@ -1,104 +1,148 @@
 <!DOCTYPE html>
-<html lang="fi">
+<html lang="fi" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aqara Koti Dashboard</title>
+  <title>Aqara Koti</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('aqara_theme');
+        var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="bg-orb bg-orb-1"></div>
-  <div class="bg-orb bg-orb-2"></div>
-
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar glass">
       <div class="brand-group">
         <div class="brand-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-5.5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5.5H4.5A1.5 1.5 0 0 1 3 20v-9.5z" />
           </svg>
         </div>
-        <div>
+        <div class="brand-meta">
           <div class="brand-title-row">
-            <h1>Aqara Koti Dashboard</h1>
-            <span id="hub-badge" class="pill pill-success">
-              <span class="pulse-dot"></span>
-              <span id="hub-badge-text">Aqara Hub M2 • Yhdistetty</span>
+            <h1>Aqara Koti</h1>
+            <span id="hub-badge" class="pill pill-neutral">
+              <span class="status-dot"></span>
+              <span id="hub-badge-text">Yhdistetään...</span>
             </span>
           </div>
           <p class="subtitle">
-            Paikallinen tietokonenäkymä • Päivitetty <span id="last-updated">--:--:--</span>
+            Päivitetty <span id="last-updated">--:--:--</span>
           </p>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <div class="mode-switch" role="group" aria-label="Tietolähde">
-          <button id="btn-mode-demo" class="mode-btn active" data-mode="demo">Demotila</button>
-          <button id="btn-mode-live" class="mode-btn" data-mode="live">Aqara Cloud Live</button>
+        <div class="segmented-control" role="group" aria-label="Tietolähde">
+          <button id="btn-mode-demo" type="button" class="seg-btn active" data-mode="demo">Demotila</button>
+          <button id="btn-mode-live" type="button" class="seg-btn" data-mode="live">Aqara Live</button>
         </div>
 
-        <button id="btn-sync" class="btn btn-secondary" title="Päivitä / simuloi uusi mittaus">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="btn-sync" type="button" class="btn btn-secondary" title="Päivitä / simuloi uusi mittaus">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
             <polyline points="21 3 21 9 15 9" />
           </svg>
           <span id="btn-sync-label">Simuloi mittaus</span>
         </button>
 
-        <button id="btn-open-devices" class="btn btn-secondary">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="btn-theme-toggle" type="button" class="btn btn-icon" title="Vaihda tumma / vaalea teema" aria-label="Vaihda teema">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        </button>
+
+        <div class="topbar-divider" aria-hidden="true"></div>
+
+        <button id="btn-open-devices" type="button" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 20h9" />
             <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
           </svg>
           <span>Hallitse laitteita</span>
         </button>
 
-        <button id="btn-open-alerts" class="btn btn-secondary">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="btn-open-alerts" type="button" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
             <path d="M13.73 21a2 2 0 0 1-3.46 0" />
           </svg>
           <span>Hälytysrajat</span>
         </button>
 
-        <button id="btn-open-aqara" class="btn btn-primary">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button id="btn-open-aqara" type="button" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          <span>Aqara API -asetukset</span>
+          <span>Aqara API</span>
         </button>
       </div>
     </header>
 
-    <!-- Active Alerts Banner -->
+    <!-- Collapsible Active Alerts Banner -->
     <section id="alerts-banner" class="alerts-banner glass hidden" aria-live="polite">
       <div class="alerts-banner-header">
         <div class="alerts-banner-title">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-            <line x1="12" y1="9" x2="12" y2="13" />
-            <line x1="12" y1="17" x2="12.01" y2="17" />
-          </svg>
-          <span id="alerts-banner-heading">Aktiiviset huomautukset</span>
+          <span class="alerts-icon-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+          </span>
+          <span id="alerts-banner-heading">Huomiota vaativat laitteet</span>
         </div>
-        <button id="btn-edit-alerts-inline" class="btn-link">Muokkaa hälytysrajoja</button>
+        <div class="alerts-banner-actions">
+          <button id="btn-alerts-toggle" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
+            <span id="btn-alerts-toggle-text">Näytä kaikki</span>
+            <svg id="alerts-toggle-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+          <button id="btn-edit-alerts-inline" type="button" class="btn-link">Hälytysrajat</button>
+        </div>
       </div>
-      <div id="alerts-list" class="alerts-list"></div>
+      <div id="alerts-list" class="alerts-list hidden"></div>
     </section>
 
-    <!-- Live Sync Error Banner (shown only if Live mode has connection/credential issue) -->
+    <!-- Live Sync Error Banner -->
     <section id="sync-error-banner" class="error-banner glass hidden">
-      <span id="sync-error-text"></span>
-      <button id="btn-fix-live-config" class="btn btn-secondary btn-sm">Avaa Aqara API -asetukset</button>
+      <div class="error-banner-content">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <span id="sync-error-text"></span>
+      </div>
+      <button id="btn-fix-live-config" type="button" class="btn btn-secondary btn-sm">Avaa Aqara API</button>
     </section>
 
     <!-- Summary KPI Cards -->
     <section class="kpi-grid">
       <article class="kpi-card glass">
-        <div class="kpi-label">Sisälämpötila (ka.)</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Sisälämpötila (ka.)</div>
+          <span class="kpi-icon tint-orange" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />
+            </svg>
+          </span>
+        </div>
         <div class="kpi-value-row">
           <span id="kpi-temp" class="kpi-value">--.-</span>
           <span class="kpi-unit">°C</span>
@@ -107,7 +151,14 @@
       </article>
 
       <article class="kpi-card glass">
-        <div class="kpi-label">Sisäilmankosteus (ka.)</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Sisäilmankosteus (ka.)</div>
+          <span class="kpi-icon tint-cyan" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+            </svg>
+          </span>
+        </div>
         <div class="kpi-value-row">
           <span id="kpi-humidity" class="kpi-value">--.-</span>
           <span class="kpi-unit">%</span>
@@ -116,7 +167,14 @@
       </article>
 
       <article class="kpi-card glass">
-        <div class="kpi-label">Pistorasioiden teho nyt</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Pistorasioiden teho</div>
+          <span class="kpi-icon tint-green" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+          </span>
+        </div>
         <div class="kpi-value-row">
           <span id="kpi-power" class="kpi-value">0.0</span>
           <span class="kpi-unit">W</span>
@@ -125,7 +183,17 @@
       </article>
 
       <article class="kpi-card glass">
-        <div class="kpi-label">Laitteet &amp; Hälytykset</div>
+        <div class="kpi-head">
+          <div class="kpi-label">Laitteet verkossa</div>
+          <span class="kpi-icon tint-blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+              <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+              <line x1="12" y1="20" x2="12.01" y2="20" />
+            </svg>
+          </span>
+        </div>
         <div class="kpi-value-row">
           <span id="kpi-online" class="kpi-value">0/0</span>
           <span class="kpi-unit">verkossa</span>
@@ -136,27 +204,29 @@
 
     <!-- Main Content: Sensors + Smart Plugs -->
     <main class="main-layout">
-      <!-- Sensors Grid -->
+      <!-- Sensors Panel -->
       <section class="panel glass">
         <div class="panel-header">
           <div>
-            <h2>Lämpötila- ja kosteusanturit</h2>
-            <p class="panel-sub">Klikkaa huonekorttia nähdäksesi sen historiakäyrän alla</p>
+            <h2>Anturit ja huoneet</h2>
+            <p class="panel-sub">Valitse laite nähdäksesi tarkat tiedot ja historiakäyrän</p>
           </div>
           <div class="panel-header-actions">
-            <button id="btn-add-device" class="btn btn-secondary btn-sm">+ Lisää tai muokkaa laitteita</button>
+            <button id="btn-add-device" type="button" class="btn btn-secondary btn-sm">+ Hallitse</button>
             <span id="sensor-count-badge" class="pill pill-neutral">0 anturia</span>
           </div>
         </div>
-        <div id="sensors-grid" class="sensors-grid"></div>
+
+        <div id="sensors-filter-bar" class="filter-bar" role="tablist" aria-label="Suodata anturit"></div>
+        <div id="sensors-grid" class="sensors-container"></div>
       </section>
 
       <!-- Smart Plugs Control Panel -->
       <aside class="panel glass">
         <div class="panel-header">
           <div>
-            <h2>Etäohjattavat pistorasiat</h2>
-            <p class="panel-sub">Kytke päälle/pois ja seuraa sähkönkulutusta</p>
+            <h2>Pistorasiat</h2>
+            <p class="panel-sub">Kytke virta ja seuraa kulutusta</p>
           </div>
           <span id="plug-count-badge" class="pill pill-neutral">0 pistorasiaa</span>
         </div>
@@ -164,11 +234,11 @@
       </aside>
     </main>
 
-    <!-- History Chart Section -->
+    <!-- Main History Chart Section -->
     <section class="panel glass history-panel">
       <div class="history-header">
         <div>
-          <h2>Lämpötilan ja kosteuden historiakäyrät</h2>
+          <h2>Historiakaavio</h2>
           <p class="panel-sub">
             Valittu anturi: <strong id="chart-selected-room">--</strong>
           </p>
@@ -178,16 +248,37 @@
           <div id="chart-sensor-pills" class="chip-group"></div>
 
           <div class="chip-group" role="group" aria-label="Aikaväli">
-            <button class="chip active" data-range="24h">24 tuntia</button>
-            <button class="chip" data-range="7d">7 päivää</button>
+            <button type="button" class="chip active" data-range="24h">24 h</button>
+            <button type="button" class="chip" data-range="7d">7 pv</button>
           </div>
 
-          <div class="chip-group" role="group" aria-label="Näytettävät mittarit">
-            <button id="toggle-metric-temp" class="chip active">
+          <button type="button" id="btn-backfill-history" class="btn btn-secondary btn-sm hidden" title="Hae puuttuvat 7 päivän historiatiedot Aqara Cloudista">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span id="btn-backfill-label">Hae pilvihistoria (7 pv)</span>
+          </button>
+
+          <div id="main-climate-metric-group" class="chip-group" role="group" aria-label="Näytettävät mittarit">
+            <button type="button" id="toggle-metric-temp" class="chip active">
               <span class="legend-dot legend-temp"></span>Lämpötila (°C)
             </button>
-            <button id="toggle-metric-hum" class="chip active">
+            <button type="button" id="toggle-metric-hum" class="chip active">
               <span class="legend-dot legend-hum"></span>Kosteus (%)
+            </button>
+            <button type="button" id="toggle-metric-pressure" class="chip">
+              <span class="legend-dot legend-pressure"></span>Ilmanpaine (hPa)
+            </button>
+          </div>
+
+          <div id="main-plug-metric-group" class="chip-group hidden" role="group" aria-label="Pistorasian mittarit">
+            <button type="button" id="toggle-metric-power" class="chip active">
+              <span class="legend-dot legend-power"></span>Teho (W)
+            </button>
+            <button type="button" id="toggle-metric-switch" class="chip active">
+              <span class="legend-dot legend-switch"></span>Tila (Päällä/Pois)
             </button>
           </div>
         </div>
@@ -202,12 +293,114 @@
     </section>
   </div>
 
+  <!-- Device Detail Sheet Modal -->
+  <div id="modal-device-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-room-title">
+    <div class="modal modal-lg glass detail-modal">
+      <div class="detail-header">
+        <div class="detail-header-left">
+          <div id="detail-icon-badge" class="detail-icon-badge" aria-hidden="true"></div>
+          <div>
+            <div class="detail-title-row">
+              <h3 id="detail-room-title">--</h3>
+              <span id="detail-status-pill" class="pill pill-neutral">--</span>
+            </div>
+            <p id="detail-subtitle" class="detail-subtitle">--</p>
+          </div>
+        </div>
+        <button type="button" class="modal-close" data-close="modal-device-detail" aria-label="Sulje">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="detail-body" class="detail-body">
+        <!-- Offline / dead battery notice -->
+        <div id="detail-offline-notice" class="detail-notice hidden"></div>
+
+        <!-- Climate 4-card metrics -->
+        <div id="detail-climate-section" class="hidden">
+          <div id="detail-climate-metrics" class="detail-metrics-grid"></div>
+        </div>
+
+        <!-- Water leak / Smart button hero -->
+        <div id="detail-status-hero-section" class="hidden"></div>
+
+        <!-- Smart Plug control & metrics -->
+        <div id="detail-plug-section" class="hidden"></div>
+
+        <!-- Shared Detail History Chart (used by both Climate Sensors and Smart Plugs) -->
+        <div id="detail-chart-section" class="detail-chart-card hidden">
+          <div class="detail-chart-top">
+            <div id="detail-chart-title" class="detail-chart-title">Historiatiedot</div>
+            <div class="detail-chart-controls">
+              <div class="chip-group" role="group" aria-label="Laitteen aikaväli">
+                <button type="button" class="chip active" data-detail-range="24h">24 h</button>
+                <button type="button" class="chip" data-detail-range="7d">7 pv</button>
+              </div>
+              <div id="detail-climate-metric-group" class="chip-group" role="group" aria-label="Laitteen mittarit">
+                <button type="button" id="detail-toggle-temp" class="chip active">
+                  <span class="legend-dot legend-temp"></span>Lämpötila
+                </button>
+                <button type="button" id="detail-toggle-hum" class="chip active">
+                  <span class="legend-dot legend-hum"></span>Kosteus
+                </button>
+                <button type="button" id="detail-toggle-pressure" class="chip">
+                  <span class="legend-dot legend-pressure"></span>Paine
+                </button>
+              </div>
+              <div id="detail-plug-metric-group" class="chip-group hidden" role="group" aria-label="Pistorasian mittarit">
+                <button type="button" id="detail-toggle-power" class="chip active">
+                  <span class="legend-dot legend-power"></span>Teho (W)
+                </button>
+                <button type="button" id="detail-toggle-switch" class="chip active">
+                  <span class="legend-dot legend-switch"></span>Tila
+                </button>
+              </div>
+            </div>
+          </div>
+          <div id="detail-chart-stats" class="chart-stats-bar"></div>
+          <div class="chart-canvas-wrap chart-canvas-wrap-detail">
+            <canvas id="detail-history-canvas"></canvas>
+            <div id="detail-chart-tooltip" class="chart-tooltip hidden"></div>
+          </div>
+        </div>
+
+        <!-- Active device alerts -->
+        <div id="detail-alerts-section" class="detail-alerts-section hidden"></div>
+
+        <!-- Technical specs grouped list -->
+        <div class="detail-specs-section">
+          <div class="detail-section-label">Laitetiedot</div>
+          <div id="detail-specs-list" class="specs-group"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer detail-footer">
+        <button type="button" id="btn-detail-edit" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+          <span>Muokkaa laitetta</span>
+        </button>
+        <button type="button" class="btn btn-primary" data-close="modal-device-detail">Sulje</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Alerts Settings Modal -->
   <div id="modal-alerts" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-alerts-title">
     <div class="modal glass">
       <div class="modal-header">
         <h3 id="modal-alerts-title">Hälytysrajat ja paristovahti</h3>
-        <button class="modal-close" data-close="modal-alerts" aria-label="Sulje">&times;</button>
+        <button type="button" class="modal-close" data-close="modal-alerts" aria-label="Sulje">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
       </div>
       <form id="form-alerts" class="modal-body">
         <p class="modal-desc">
@@ -251,7 +444,12 @@
     <div class="modal modal-lg glass">
       <div class="modal-header">
         <h3 id="modal-aqara-title">Aqara Cloud API v3.0 — Yhdistä oma kotisi</h3>
-        <button class="modal-close" data-close="modal-aqara" aria-label="Sulje">&times;</button>
+        <button type="button" class="modal-close" data-close="modal-aqara" aria-label="Sulje">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="guide-box">
@@ -339,7 +537,12 @@
     <div class="modal modal-lg glass">
       <div class="modal-header">
         <h3 id="modal-devices-title">Hallitse laitteita — Muokkaa nimiä ja paristojen tilaa</h3>
-        <button class="modal-close" data-close="modal-devices" aria-label="Sulje">&times;</button>
+        <button type="button" class="modal-close" data-close="modal-devices" aria-label="Sulje">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
       </div>
       <div class="modal-body">
         <p class="modal-desc">
@@ -412,14 +615,14 @@
           </form>
         </div>
 
-        <div class="modal-footer" style="margin-top: 14px; border-top: 1px solid rgba(148,163,184,0.14); padding-top: 12px;">
+        <div class="modal-footer modal-footer-divider">
           <button type="button" class="btn btn-secondary" data-close="modal-devices">Sulje</button>
         </div>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/app.js"></script>
 </body>

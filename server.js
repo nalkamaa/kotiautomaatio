@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const { AqaraClient } = require('./aqara_client');
+const { AqaraClient, isClimateSensorModel } = require('./aqara_client');
 const { DashboardStorage } = require('./storage');
 
 const MIME_TYPES = {
@@ -53,13 +53,22 @@ function createAqaraClientFromStorage(storage) {
   });
 }
 
-function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}) {
+function createAppServer({
+  dbPath,
+  staticDir,
+  enableBackgroundPoll = true,
+  aqaraClientFactory = null
+} = {}) {
   const storage = new DashboardStorage(dbPath);
   const resolvedStaticDir = path.resolve(staticDir || path.join(__dirname, 'static'));
+  const getAqaraClient = () =>
+    typeof aqaraClientFactory === 'function'
+      ? aqaraClientFactory(storage)
+      : createAqaraClientFromStorage(storage);
 
   async function syncLiveDevices() {
     try {
-      const client = createAqaraClientFromStorage(storage);
+      const client = getAqaraClient();
       const snapshot = await client.fetchLiveSnapshot();
       storage.applyLiveSnapshot(snapshot);
       return storage.getState();
@@ -69,13 +78,217 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
     }
   }
 
+  let activeBackfillPromise = null;
+
+  async function backfillCloudHistory({
+    forceFull = false,
+    sinceMs = null,
+    prevCoverageByDevice = null
+  } = {}) {
+    if (storage.getMode() !== 'live') {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'Demotila käytössä',
+        devicesProcessed: 0,
+        insertedPoints: 0,
+        updatedPoints: 0,
+        errors: []
+      };
+    }
+
+    const client = getAqaraClient();
+    if (!client.hasCredentials() || !client.hasToken()) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'Aqara API -tunnukset puuttuvat',
+        devicesProcessed: 0,
+        insertedPoints: 0,
+        updatedPoints: 0,
+        errors: []
+      };
+    }
+
+    if (activeBackfillPromise) {
+      return activeBackfillPromise;
+    }
+
+    activeBackfillPromise = (async () => {
+      const now = Date.now();
+      const maxLookbackStart = now - (7 * 24 * 60 * 60 * 1000 - 5 * 60 * 1000);
+      const state = storage.getState();
+      const targets = [
+        ...state.sensors
+          .filter((s) => isClimateSensorModel(s.model))
+          .map((s) => ({ kind: 'climate', device: s })),
+        ...state.plugs.map((p) => ({ kind: 'plug', device: p }))
+      ];
+
+      let devicesProcessed = 0;
+      let insertedPoints = 0;
+      let updatedPoints = 0;
+      const errors = [];
+
+      const concurrency = 3;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const { kind, device } = targets[cursor++];
+          try {
+            const coverage =
+              prevCoverageByDevice?.get(device.id) || storage.getHistoryCoverage(device.id);
+            const needsFull7d =
+              forceFull ||
+              coverage.count < 20 ||
+              !coverage.minTimestamp ||
+              now - coverage.minTimestamp < 24 * 60 * 60 * 1000;
+
+            let startTime;
+            if (needsFull7d) {
+              startTime = maxLookbackStart;
+            } else if (sinceMs) {
+              const effectiveSince = coverage.maxTimestamp
+                ? Math.min(Number(sinceMs), coverage.maxTimestamp)
+                : Number(sinceMs);
+              startTime = Math.max(maxLookbackStart, effectiveSince - 5 * 60 * 1000);
+            } else {
+              startTime = Math.max(
+                maxLookbackStart,
+                (coverage.maxTimestamp || maxLookbackStart) - 5 * 60 * 1000
+              );
+            }
+
+            if (!needsFull7d) {
+              const gapStart = storage.getHistoryGapStart(
+                device.id,
+                24 * 60 * 60 * 1000,
+                2 * 60 * 60 * 1000,
+                { includeTrailingGap: Boolean(device.online) }
+              );
+              if (gapStart !== null) {
+                const gapLookback = Math.max(maxLookbackStart, gapStart - 5 * 60 * 1000);
+                startTime = Math.min(startTime, gapLookback);
+              }
+            }
+
+            const points =
+              kind === 'plug'
+                ? await client.fetchPlugHistoryForDevice(device, { startTime, endTime: now })
+                : await client.fetchClimateHistoryForDevice(device, { startTime, endTime: now });
+            const merged = storage.mergeCloudHistory(device.id, points);
+            devicesProcessed++;
+            insertedPoints += merged.inserted;
+            updatedPoints += merged.updated;
+          } catch (err) {
+            errors.push({ deviceId: device.id, room: device.room, error: err.message });
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, Math.max(1, targets.length)) }, () => worker())
+      );
+
+      storage.setSetting('lastHistoryBackfillAt', Date.now());
+      return {
+        ok: true,
+        devicesProcessed,
+        insertedPoints,
+        updatedPoints,
+        errors
+      };
+    })();
+
+    try {
+      return await activeBackfillPromise;
+    } finally {
+      activeBackfillPromise = null;
+    }
+  }
+
+  const lastOnDemandBackfillByDevice = new Map();
+  const inFlightDeviceBackfills = new Map();
+  const ON_DEMAND_BACKFILL_COOLDOWN_MS = 2 * 60 * 1000;
+
+  async function ensureRecentHistoryForDevice(deviceId) {
+    if (!deviceId || storage.getMode() !== 'live') return;
+    const now = Date.now();
+    const lastAttempt = lastOnDemandBackfillByDevice.get(deviceId) || 0;
+    if (now - lastAttempt < ON_DEMAND_BACKFILL_COOLDOWN_MS) return;
+
+    if (inFlightDeviceBackfills.has(deviceId)) {
+      await inFlightDeviceBackfills.get(deviceId);
+      return;
+    }
+
+    const client = getAqaraClient();
+    if (!client.hasCredentials() || !client.hasToken()) return;
+
+    const state = storage.getState();
+    const sensor = state.sensors.find((s) => s.id === deviceId && isClimateSensorModel(s.model));
+    const plug = !sensor ? state.plugs.find((p) => p.id === deviceId) : null;
+    const device = sensor || plug;
+    if (!device) return;
+
+    const gapStart = storage.getHistoryGapStart(
+      deviceId,
+      24 * 60 * 60 * 1000,
+      2 * 60 * 60 * 1000,
+      { includeTrailingGap: Boolean(device.online) }
+    );
+    if (gapStart === null) return;
+
+    lastOnDemandBackfillByDevice.set(deviceId, now);
+    const maxLookbackStart = now - (7 * 24 * 60 * 60 * 1000 - 5 * 60 * 1000);
+    const startTime = Math.max(maxLookbackStart, gapStart - 5 * 60 * 1000);
+
+    const promise = (async () => {
+      try {
+        const points = plug
+          ? await client.fetchPlugHistoryForDevice(device, { startTime, endTime: now })
+          : await client.fetchClimateHistoryForDevice(device, { startTime, endTime: now });
+        storage.mergeCloudHistory(deviceId, points);
+      } catch {
+        // Return local history gracefully if cloud fetch fails
+      } finally {
+        inFlightDeviceBackfills.delete(deviceId);
+      }
+    })();
+
+    inFlightDeviceBackfills.set(deviceId, promise);
+    await promise;
+  }
+
   let pollTimer = null;
+  let lastPollAt = Date.now();
+  const SLEEP_GAP_THRESHOLD_MS = 5 * 60 * 1000;
+
   if (enableBackgroundPoll) {
-    const runPoll = async () => {
+    const runPoll = async (isInitialStartup = false) => {
+      const now = Date.now();
+      const elapsedSinceLastPoll = now - lastPollAt;
+      const detectedSleepGap = !isInitialStartup && elapsedSinceLastPoll > SLEEP_GAP_THRESHOLD_MS;
+      const gapStartMs = lastPollAt;
+
       try {
         if (storage.getMode() === 'live') {
+          const prevCoverageByDevice =
+            isInitialStartup || detectedSleepGap ? storage.getHistoryCoverageMap() : null;
           await syncLiveDevices();
+          lastPollAt = now;
+          if (isInitialStartup) {
+            backfillCloudHistory({ forceFull: false, prevCoverageByDevice }).catch((err) => {
+              console.error('Pilvihistorian aloitushaku epäonnistui:', err.message);
+            });
+          } else if (detectedSleepGap) {
+            backfillCloudHistory({ sinceMs: gapStartMs, prevCoverageByDevice }).catch((err) => {
+              console.error('Lepotilan jälkeinen pilvihistorian haku epäonnistui:', err.message);
+            });
+          }
         } else {
+          lastPollAt = now;
           storage.simulateStep();
         }
       } catch (err) {
@@ -83,9 +296,9 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
       }
     };
     if (storage.getMode() === 'live') {
-      runPoll();
+      runPoll(true);
     }
-    pollTimer = setInterval(runPoll, 60 * 1000);
+    pollTimer = setInterval(() => runPoll(false), 60 * 1000);
     if (pollTimer.unref) pollTimer.unref();
   }
 
@@ -105,6 +318,9 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
           const range = url.searchParams.get('range') === '7d' ? '7d' : '24h';
           if (!deviceId) {
             return sendJson(res, 400, { error: 'device_id-parametri puuttuu.' });
+          }
+          if (range === '24h') {
+            await ensureRecentHistoryForDevice(deviceId);
           }
           return sendJson(res, 200, storage.getHistory(deviceId, range));
         }
@@ -162,7 +378,9 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
             const cfg = storage.getAqaraConfig(false);
             if (cfg.appId && cfg.keyId && cfg.appKey && cfg.accessToken) {
               try {
+                const prevCoverageByDevice = storage.getHistoryCoverageMap();
                 await syncLiveDevices();
+                backfillCloudHistory({ forceFull: false, prevCoverageByDevice }).catch(() => {});
               } catch (err) {
                 storage.setSetting('lastSyncError', err.message);
               }
@@ -215,16 +433,42 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
           await client.exchangeToken(cfg.account, String(body.authCode).trim(), Number(body.accountType || 0));
           storage.setMode('live');
           const state = await syncLiveDevices();
+          backfillCloudHistory({ forceFull: true }).catch(() => {});
           return sendJson(res, 200, { ok: true, state });
         }
 
         if (req.method === 'POST' && pathname === '/api/sync') {
           if (storage.getMode() === 'live') {
-            const state = await syncLiveDevices();
-            return sendJson(res, 200, state);
+            const prevCoverageByDevice = storage.getHistoryCoverageMap();
+            await syncLiveDevices();
+            let historyBackfill = null;
+            try {
+              historyBackfill = await backfillCloudHistory({
+                forceFull: false,
+                prevCoverageByDevice
+              });
+            } catch {
+              // Keep live sync successful even if history backfill fails
+            }
+            const state = storage.getState();
+            return sendJson(res, 200, { ...state, historyBackfill });
           }
           const state = storage.simulateStep();
           return sendJson(res, 200, state);
+        }
+
+        if (req.method === 'POST' && pathname === '/api/history/backfill') {
+          const body = await readJsonBody(req);
+          if (storage.getMode() !== 'live') {
+            return sendJson(res, 400, {
+              error: 'Pilvihistorian haku on käytettävissä vain Aqara Live -tilassa.'
+            });
+          }
+          const result = await backfillCloudHistory({
+            forceFull: body.forceFull !== false,
+            sinceMs: body.sinceMs || null
+          });
+          return sendJson(res, 200, { ...result, state: storage.getState() });
         }
 
         return sendJson(res, 404, { error: 'API-reittiä ei löytynyt.' });
@@ -246,7 +490,10 @@ function createAppServer({ dbPath, staticDir, enableBackgroundPoll = true } = {}
       const ext = path.extname(fullPath).toLowerCase();
       const mimeType = MIME_TYPES[ext] || 'application/octet-stream';
       const content = fs.readFileSync(fullPath);
-      res.writeHead(200, { 'Content-Type': mimeType });
+      res.writeHead(200, {
+        'Content-Type': mimeType,
+        'Cache-Control': 'no-cache'
+      });
       return res.end(content);
     } catch (err) {
       return sendJson(res, 500, { error: err.message || 'Palvelinvirhe' });

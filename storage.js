@@ -71,12 +71,23 @@ class DashboardStorage {
         temperature REAL,
         humidity REAL,
         pressure REAL,
-        power_w REAL
+        power_w REAL,
+        energy_kwh REAL,
+        is_on INTEGER
       );
 
       CREATE INDEX IF NOT EXISTS idx_history_device_time
         ON sensor_history (device_id, timestamp);
     `);
+
+    // Migrate existing databases cleanly if new plug history columns are missing
+    const cols = this.db.prepare('PRAGMA table_info(sensor_history)').all().map((c) => c.name);
+    if (!cols.includes('energy_kwh')) {
+      this.db.exec('ALTER TABLE sensor_history ADD COLUMN energy_kwh REAL;');
+    }
+    if (!cols.includes('is_on')) {
+      this.db.exec('ALTER TABLE sensor_history ADD COLUMN is_on INTEGER;');
+    }
   }
 
   getSetting(key, fallback) {
@@ -153,8 +164,8 @@ class DashboardStorage {
     const hourMs = 60 * 60 * 1000;
     const quarterMs = 15 * 60 * 1000;
     const insertHistory = this.db.prepare(`
-      INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const start7d = now - 7 * dayMs;
@@ -169,6 +180,8 @@ class DashboardStorage {
           round1(baseTemp + wave * 0.6),
           round1(clamp(baseHum - wave * 2.0, 15, 95)),
           round1(basePressure + wave * 0.5),
+          null,
+          null,
           null
         );
       }
@@ -180,6 +193,8 @@ class DashboardStorage {
           ts + quarterMs > now ? baseTemp : round1(baseTemp + wave * 0.5),
           ts + quarterMs > now ? baseHum : round1(clamp(baseHum - wave * 1.8, 15, 95)),
           ts + quarterMs > now ? basePressure : round1(basePressure + wave * 0.4),
+          null,
+          null,
           null
         );
       }
@@ -357,8 +372,8 @@ class DashboardStorage {
     `);
 
     const insertHistory = this.db.prepare(`
-      INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.db.exec('BEGIN;');
@@ -399,7 +414,7 @@ class DashboardStorage {
           const t = round1(baseTemp + hourWave * tempAmp + multiDayWave * (tempAmp * 0.4));
           const h = round1(clamp(baseHum - hourWave * humAmp + multiDayWave * 1.5, 15, 95));
           const p = round1(basePressure + multiDayWave * 4.2 + hourWave * 0.6);
-          insertHistory.run(sensor.id, ts, t, h, p, null);
+          insertHistory.run(sensor.id, ts, t, h, p, null, null, null);
         }
 
         // Last 24h: 15-minute samples ending right at current reading
@@ -416,7 +431,40 @@ class DashboardStorage {
               : round1(clamp(baseHum - hourWave * humAmp * 0.85 * progress, 15, 95));
           const p =
             ts + quarterMs > now ? basePressure : round1(basePressure + hourWave * 0.8);
-          insertHistory.run(sensor.id, ts, t, h, p, null);
+          insertHistory.run(sensor.id, ts, t, h, p, null, null, null);
+        }
+      });
+
+      // Seed demo plug history (7d + 24h)
+      plugs.forEach((plug, idx) => {
+        const start7d = now - 7 * dayMs;
+        const start24h = now - dayMs;
+        const load = Number(plug.data.defaultLoadW || 45);
+        let energy = Math.max(0.2, Number(plug.data.energyKwh || 1.5) - 0.85);
+
+        for (let ts = start7d; ts < start24h; ts += hourMs) {
+          const hour = new Date(ts).getHours();
+          const on = idx === 0 ? hour >= 7 && hour <= 23 : hour >= 9 && hour <= 17;
+          const w = on ? round1(load + Math.sin(ts / (3 * hourMs)) * (load * 0.14)) : 0;
+          energy = round2(energy + (w / 1000));
+          insertHistory.run(plug.id, ts, null, null, null, w, energy, on ? 1 : 0);
+        }
+
+        for (let ts = start24h; ts <= now; ts += quarterMs) {
+          const isFinal = ts + quarterMs > now;
+          const hour = new Date(ts).getHours();
+          const on = isFinal
+            ? Boolean(plug.data.isOn)
+            : idx === 0
+            ? hour >= 7 && hour <= 23
+            : hour >= 9 && hour <= 17;
+          const w = isFinal
+            ? Number(plug.data.powerW || 0)
+            : on
+            ? round1(load + Math.sin(ts / (2 * hourMs)) * (load * 0.12))
+            : 0;
+          energy = isFinal ? Number(plug.data.energyKwh || energy) : round2(energy + (w / 1000) * 0.25);
+          insertHistory.run(plug.id, ts, null, null, null, w, energy, on ? 1 : 0);
         }
       });
 
@@ -699,6 +747,7 @@ class DashboardStorage {
       mode,
       lastUpdatedAt: latestUpdatedAt || Date.now(),
       lastSyncError: this.getSetting('lastSyncError', null),
+      lastHistoryBackfillAt: this.getSetting('lastHistoryBackfillAt', null),
       hub,
       sensors,
       plugs,
@@ -728,7 +777,7 @@ class DashboardStorage {
     const rows = this.db
       .prepare(
         `
-        SELECT timestamp, temperature, humidity, pressure, power_w
+        SELECT timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on
         FROM sensor_history
         WHERE device_id = ? AND timestamp >= ?
         ORDER BY timestamp ASC
@@ -736,13 +785,15 @@ class DashboardStorage {
       )
       .all(deviceId, cutoff);
 
-    // For 7d view, downsample to roughly ~168 points max so chart remains crisp
+    // For 7d view, downsample to roughly ~180 points max so chart remains crisp
     let points = rows.map((r) => ({
       timestamp: r.timestamp,
       temperature: r.temperature,
       humidity: r.humidity,
       pressure: r.pressure,
-      powerW: r.power_w
+      powerW: r.power_w,
+      energyKwh: r.energy_kwh ?? null,
+      isOn: r.is_on === null || r.is_on === undefined ? null : Boolean(r.is_on)
     }));
 
     if (is7d && points.length > 200) {
@@ -752,6 +803,23 @@ class DashboardStorage {
 
     const temps = points.map((p) => p.temperature).filter((v) => v !== null);
     const hums = points.map((p) => p.humidity).filter((v) => v !== null);
+    const powers = points.map((p) => p.powerW).filter((v) => v !== null);
+    const energies = points.map((p) => p.energyKwh).filter((v) => v !== null);
+    const states = points
+      .map((p) => (p.isOn !== null ? p.isOn : p.powerW !== null ? p.powerW > 0.5 : null))
+      .filter((v) => v !== null);
+
+    let switchCount = 0;
+    for (let i = 1; i < states.length; i++) {
+      if (states[i] !== states[i - 1]) switchCount++;
+    }
+    const onPercent = states.length
+      ? Math.round((states.filter(Boolean).length / states.length) * 100)
+      : null;
+    const energyDeltaKwh =
+      energies.length >= 2
+        ? round2(Math.max(0, energies[energies.length - 1] - energies[0]))
+        : null;
 
     return {
       deviceId,
@@ -762,10 +830,253 @@ class DashboardStorage {
         avgTemp: temps.length ? round1(temps.reduce((a, b) => a + b, 0) / temps.length) : null,
         minHumidity: hums.length ? round1(Math.min(...hums)) : null,
         maxHumidity: hums.length ? round1(Math.max(...hums)) : null,
-        avgHumidity: hums.length ? round1(hums.reduce((a, b) => a + b, 0) / hums.length) : null
+        avgHumidity: hums.length ? round1(hums.reduce((a, b) => a + b, 0) / hums.length) : null,
+        minPowerW: powers.length ? round1(Math.min(...powers)) : null,
+        maxPowerW: powers.length ? round1(Math.max(...powers)) : null,
+        avgPowerW: powers.length ? round1(powers.reduce((a, b) => a + b, 0) / powers.length) : null,
+        energyDeltaKwh,
+        onPercent,
+        switchCount
       },
       points
     };
+  }
+
+  getHistoryCoverage(deviceId) {
+    const row = this.db
+      .prepare(
+        `
+        SELECT COUNT(*) AS cnt,
+               MIN(timestamp) AS min_ts,
+               MAX(timestamp) AS max_ts
+        FROM sensor_history
+        WHERE device_id = ?
+      `
+      )
+      .get(deviceId);
+    return {
+      count: Number(row?.cnt || 0),
+      minTimestamp: row?.min_ts ?? null,
+      maxTimestamp: row?.max_ts ?? null
+    };
+  }
+
+  getHistoryCoverageMap() {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT device_id,
+               COUNT(*) AS cnt,
+               MIN(timestamp) AS min_ts,
+               MAX(timestamp) AS max_ts
+        FROM sensor_history
+        GROUP BY device_id
+      `
+      )
+      .all();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(r.device_id, {
+        count: Number(r.cnt || 0),
+        minTimestamp: r.min_ts ?? null,
+        maxTimestamp: r.max_ts ?? null
+      });
+    }
+    return map;
+  }
+
+  /**
+   * Detects whether `sensor_history` has a gap larger than `gapThresholdMs`
+   * within the trailing `windowMs` (e.g. 24h), returning the timestamp where
+   * the earliest gap begins (or null if coverage is continuous).
+   */
+  getHistoryGapStart(
+    deviceId,
+    windowMs = 24 * 60 * 60 * 1000,
+    gapThresholdMs = 2 * 60 * 60 * 1000,
+    { includeTrailingGap = true } = {}
+  ) {
+    const now = Date.now();
+    const windowStart = now - windowMs;
+    const maxLookbackStart = now - (7 * 24 * 60 * 60 * 1000 - 5 * 60 * 1000);
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT timestamp
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp >= ?
+        ORDER BY timestamp ASC
+      `
+      )
+      .all(deviceId, windowStart);
+
+    const prevRow = this.db
+      .prepare(
+        `
+        SELECT MAX(timestamp) AS prev_ts
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp < ?
+      `
+      )
+      .get(deviceId, windowStart);
+    const prevTs = prevRow?.prev_ts ?? null;
+
+    if (rows.length === 0) {
+      if (!includeTrailingGap) return null;
+      return prevTs ? Math.max(maxLookbackStart, prevTs) : windowStart;
+    }
+
+    const firstTs = rows[0].timestamp;
+    if (prevTs === null) {
+      if (firstTs - windowStart > gapThresholdMs) {
+        return windowStart;
+      }
+    } else if (firstTs - prevTs > gapThresholdMs && firstTs - windowStart > gapThresholdMs) {
+      return Math.max(maxLookbackStart, Math.min(prevTs, windowStart));
+    }
+
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].timestamp - rows[i - 1].timestamp > gapThresholdMs) {
+        return rows[i - 1].timestamp;
+      }
+    }
+
+    if (includeTrailingGap && now - rows[rows.length - 1].timestamp > gapThresholdMs) {
+      return rows[rows.length - 1].timestamp;
+    }
+
+    return null;
+  }
+
+  /**
+   * Merges backfilled cloud history points into `sensor_history` for a device,
+   * avoiding duplicates within `dedupeWindowMs` and filling any null columns on
+   * matching nearby rows.
+   */
+  mergeCloudHistory(deviceId, points, dedupeWindowMs = 30000) {
+    if (!deviceId || !Array.isArray(points) || points.length === 0) {
+      return { inserted: 0, updated: 0, total: 0 };
+    }
+
+    const sorted = [...points]
+      .filter((p) => Number.isFinite(Number(p.timestamp)))
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    if (sorted.length === 0) {
+      return { inserted: 0, updated: 0, total: 0 };
+    }
+
+    const minTs = sorted[0].timestamp - dedupeWindowMs;
+    const maxTs = sorted[sorted.length - 1].timestamp + dedupeWindowMs;
+
+    const existingRows = this.db
+      .prepare(
+        `
+        SELECT id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on
+        FROM sensor_history
+        WHERE device_id = ? AND timestamp >= ? AND timestamp <= ?
+        ORDER BY timestamp ASC
+      `
+      )
+      .all(deviceId, minTs, maxTs);
+
+    const insertHist = this.db.prepare(
+      'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    const updateHist = this.db.prepare(
+      'UPDATE sensor_history SET temperature = ?, humidity = ?, pressure = ?, power_w = ?, energy_kwh = ?, is_on = ? WHERE id = ?'
+    );
+
+    let inserted = 0;
+    let updated = 0;
+    let exIdx = 0;
+    let lastInsertedTs = -Infinity;
+
+    this.db.exec('BEGIN;');
+    try {
+      for (const pt of sorted) {
+        const ts = Number(pt.timestamp);
+        const temp = pt.temperature !== undefined && pt.temperature !== null ? round1(Number(pt.temperature)) : null;
+        const hum = pt.humidity !== undefined && pt.humidity !== null ? round1(Number(pt.humidity)) : null;
+        const press = pt.pressure !== undefined && pt.pressure !== null ? round1(Number(pt.pressure)) : null;
+        const power = pt.powerW !== undefined && pt.powerW !== null ? round1(Number(pt.powerW)) : null;
+        const energy = pt.energyKwh !== undefined && pt.energyKwh !== null ? Number(Number(pt.energyKwh).toFixed(3)) : null;
+        const isOnInt =
+          pt.isOn !== undefined && pt.isOn !== null ? (pt.isOn ? 1 : 0) : null;
+
+        if (
+          temp === null &&
+          hum === null &&
+          press === null &&
+          power === null &&
+          energy === null &&
+          isOnInt === null
+        ) {
+          continue;
+        }
+
+        // Advance pointer to first existing row within lower bound
+        while (exIdx < existingRows.length && existingRows[exIdx].timestamp < ts - dedupeWindowMs) {
+          exIdx++;
+        }
+
+        // Look for closest existing row within ±dedupeWindowMs
+        let match = null;
+        let bestDist = Infinity;
+        for (let j = exIdx; j < existingRows.length; j++) {
+          const row = existingRows[j];
+          if (row.timestamp > ts + dedupeWindowMs) break;
+          const dist = Math.abs(row.timestamp - ts);
+          if (dist < bestDist) {
+            bestDist = dist;
+            match = row;
+          }
+        }
+
+        if (match) {
+          const nextTemp = match.temperature !== null ? match.temperature : temp;
+          const nextHum = match.humidity !== null ? match.humidity : hum;
+          const nextPress = match.pressure !== null ? match.pressure : press;
+          const nextPower = match.power_w !== null ? match.power_w : power;
+          const nextEnergy = match.energy_kwh !== null ? match.energy_kwh : energy;
+          const nextIsOn = match.is_on !== null ? match.is_on : isOnInt;
+
+          if (
+            nextTemp !== match.temperature ||
+            nextHum !== match.humidity ||
+            nextPress !== match.pressure ||
+            nextPower !== match.power_w ||
+            nextEnergy !== match.energy_kwh ||
+            nextIsOn !== match.is_on
+          ) {
+            updateHist.run(nextTemp, nextHum, nextPress, nextPower, nextEnergy, nextIsOn, match.id);
+            match.temperature = nextTemp;
+            match.humidity = nextHum;
+            match.pressure = nextPress;
+            match.power_w = nextPower;
+            match.energy_kwh = nextEnergy;
+            match.is_on = nextIsOn;
+            updated++;
+          }
+          continue;
+        }
+
+        if (ts - lastInsertedTs < dedupeWindowMs) {
+          continue;
+        }
+
+        insertHist.run(deviceId, ts, temp, hum, press, power, energy, isOnInt);
+        lastInsertedTs = ts;
+        inserted++;
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+
+    return { inserted, updated, total: sorted.length };
   }
 
   togglePlug(deviceId, targetState) {
@@ -784,6 +1095,11 @@ class DashboardStorage {
     this.db
       .prepare('UPDATE devices SET data_json = ?, updated_at = ? WHERE id = ?')
       .run(JSON.stringify(data), now, deviceId);
+    this.db
+      .prepare(
+        'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, NULL, NULL, NULL, ?, ?, ?)'
+      )
+      .run(deviceId, now, data.powerW, Number(data.energyKwh || 0), data.isOn ? 1 : 0);
 
     return {
       id: row.id,
@@ -929,12 +1245,26 @@ class DashboardStorage {
     };
   }
 
+  getHiddenLiveDevices() {
+    const raw = this.getSetting('hiddenLiveDevices', {});
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  }
+
+  setHiddenLiveDevices(map) {
+    this.setSetting('hiddenLiveDevices', map || {});
+  }
+
   deleteDevice(id) {
     if (!id) throw new Error('Laitteen ID puuttuu.');
     this.db.prepare('DELETE FROM sensor_history WHERE device_id = ?').run(id);
     const res = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id);
     if (res.changes === 0) {
       throw new Error(`Laitetta '${id}' ei löytynyt.`);
+    }
+    if (this.getMode() === 'live') {
+      const hidden = this.getHiddenLiveDevices();
+      hidden[id] = Date.now();
+      this.setHiddenLiveDevices(hidden);
     }
     return true;
   }
@@ -944,7 +1274,7 @@ class DashboardStorage {
     const rows = this.db.prepare('SELECT * FROM devices').all();
     const updateDev = this.db.prepare('UPDATE devices SET data_json = ?, updated_at = ? WHERE id = ?');
     const insertHist = this.db.prepare(
-      'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     );
 
     this.db.exec('BEGIN;');
@@ -964,7 +1294,7 @@ class DashboardStorage {
           data.pressure = round1(clamp((data.pressure ?? 1013) + dPress, 960, 1050));
 
           updateDev.run(JSON.stringify(data), now, row.id);
-          insertHist.run(row.id, now, data.temperature, data.humidity, data.pressure, null);
+          insertHist.run(row.id, now, data.temperature, data.humidity, data.pressure, null, null, null);
         } else if (row.category === 'plug') {
           if (data.isOn) {
             const base = Number(data.defaultLoadW || 45.0);
@@ -974,6 +1304,7 @@ class DashboardStorage {
             data.powerW = 0.0;
           }
           updateDev.run(JSON.stringify(data), now, row.id);
+          insertHist.run(row.id, now, null, null, null, data.powerW, Number(data.energyKwh || 0), data.isOn ? 1 : 0);
         } else if (row.category === 'hub') {
           updateDev.run(JSON.stringify(data), now, row.id);
         }
@@ -1002,22 +1333,58 @@ class DashboardStorage {
         updated_at = excluded.updated_at
     `);
     const insertHist = this.db.prepare(
-      'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO sensor_history (device_id, timestamp, temperature, humidity, pressure, power_w, energy_kwh, is_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     );
 
     this.db.exec('BEGIN;');
     try {
-      // Remove demo devices if live devices arrive
-      const liveIds = [
+      const allCloudIds = new Set([
         ...(snapshot.hub ? [snapshot.hub.id] : []),
         ...snapshot.sensors.map((s) => s.id),
         ...snapshot.plugs.map((p) => p.id)
-      ];
-      if (liveIds.length === 0) {
+      ]);
+      if (allCloudIds.size === 0) {
         throw new Error('Aqara Cloud ei palauttanut yhtään laitetta tältä aluepalvelimelta.');
       }
-      const placeholders = liveIds.map(() => '?').join(',');
-      this.db.prepare(`DELETE FROM devices WHERE id NOT IN (${placeholders})`).run(...liveIds);
+
+      const hidden = { ...this.getHiddenLiveDevices() };
+      let hiddenChanged = false;
+
+      // Clean up hidden IDs that have also been removed from Aqara Cloud
+      for (const hid of Object.keys(hidden)) {
+        if (!allCloudIds.has(hid)) {
+          delete hidden[hid];
+          hiddenChanged = true;
+        }
+      }
+
+      const isVisible = (dev) => {
+        const deletedAt = hidden[dev.id];
+        if (!deletedAt) return true;
+        // Automatically unhide if the physical device was re-paired after deletion
+        if (dev.createTime && Number(dev.createTime) > Number(deletedAt)) {
+          delete hidden[dev.id];
+          hiddenChanged = true;
+          return true;
+        }
+        return false;
+      };
+
+      const visibleSensors = snapshot.sensors.filter(isVisible);
+      const visiblePlugs = snapshot.plugs.filter(isVisible);
+
+      // Remove demo devices and locally hidden/deleted devices
+      const liveIds = [
+        ...(snapshot.hub ? [snapshot.hub.id] : []),
+        ...visibleSensors.map((s) => s.id),
+        ...visiblePlugs.map((p) => p.id)
+      ];
+      if (liveIds.length > 0) {
+        const placeholders = liveIds.map(() => '?').join(',');
+        this.db.prepare(`DELETE FROM devices WHERE id NOT IN (${placeholders})`).run(...liveIds);
+      } else {
+        this.db.prepare('DELETE FROM devices').run();
+      }
 
       if (snapshot.hub) {
         const h = snapshot.hub;
@@ -1031,14 +1398,15 @@ class DashboardStorage {
           0,
           JSON.stringify({
             firmware: h.firmware || '',
-            connectedDevices: h.connectedDevices || 0,
+            connectedDevices: visibleSensors.length + visiblePlugs.length,
             signalStrength: h.online ? 'Yhdistetty' : 'Offline'
           }),
           now
         );
       }
 
-      for (const s of snapshot.sensors) {
+      for (const s of visibleSensors) {
+        const sensorUpdatedAt = s.online ? now : (s.lastReportAt || now);
         upsertDevice.run(
           s.id,
           s.name,
@@ -1054,14 +1422,17 @@ class DashboardStorage {
             battery: s.battery,
             batteryDead: Boolean(s.batteryDead)
           }),
-          now
+          sensorUpdatedAt
         );
-        if (s.temperature !== null || s.humidity !== null || s.pressure !== null) {
-          insertHist.run(s.id, now, s.temperature, s.humidity, s.pressure, null);
+        if (
+          s.online &&
+          (s.temperature !== null || s.humidity !== null || s.pressure !== null)
+        ) {
+          insertHist.run(s.id, now, s.temperature, s.humidity, s.pressure, null, null, null);
         }
       }
 
-      for (const p of snapshot.plugs) {
+      for (const p of visiblePlugs) {
         upsertDevice.run(
           p.id,
           p.name,
@@ -1079,6 +1450,11 @@ class DashboardStorage {
           }),
           now
         );
+        insertHist.run(p.id, now, null, null, null, p.isOn ? p.powerW : 0, p.energyKwh, p.isOn ? 1 : 0);
+      }
+
+      if (hiddenChanged) {
+        this.setHiddenLiveDevices(hidden);
       }
 
       this.db.exec('COMMIT;');
